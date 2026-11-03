@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Ship, MapPin, AlertTriangle } from 'lucide-react';
+import { Ship, MapPin, AlertTriangle, CheckCircle2, ShieldAlert } from 'lucide-react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import './Dashboard.css'; 
@@ -530,30 +530,36 @@ const CustomTooltip = ({ active, payload, label }) => {
               </ResponsiveContainer>
             </div>
 
-            {/* 🔥 UPDATED: Explainable AI Threat Matrix Legend */}
-            <div className="threat-matrix-legend">
-              <div className="tm-item">
-                <div className="tm-color-bar" style={{ background: '#10b981' }}></div>
-                <div className="tm-info">
-                  <strong>NOMINAL</strong>
-                  <p>Standard traffic flow. Minimal bottleneck probability.</p>
-                </div>
-              </div>
-              <div className="tm-item">
-                <div className="tm-color-bar" style={{ background: '#f59e0b' }}></div>
-                <div className="tm-info">
-                  <strong>ELEVATED</strong>
-                  <p>Developing bottleneck. Route deviations recommended.</p>
-                </div>
-              </div>
-              <div className="tm-item">
-                <div className="tm-color-bar" style={{ background: '#ef4444' }}></div>
-                <div className="tm-info">
-                  <strong>CRITICAL</strong>
-                  <p>Severe gridlock detected. Imminent logistics delays.</p>
-                </div>
-              </div>
-            </div>
+            {/* UPDATED: Explainable AI Threat Matrix Legend */}
+         <div className="threat-matrix-legend">
+           <div className="tm-item">
+             <div className="tm-color-bar" style={{ background: '#10b981' }}></div>
+             <div className="tm-info">
+               <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                 <CheckCircle2 size={14} color="#10b981" /> NOMINAL
+               </strong>
+               <p>Standard traffic flow. Minimal bottleneck probability.</p>
+             </div>
+           </div>
+           <div className="tm-item">
+             <div className="tm-color-bar" style={{ background: '#f59e0b' }}></div>
+             <div className="tm-info">
+               <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                 <AlertTriangle size={14} color="#f59e0b" /> ELEVATED
+               </strong>
+               <p>Developing bottleneck. Route deviations recommended.</p>
+             </div>
+           </div>
+           <div className="tm-item">
+             <div className="tm-color-bar" style={{ background: '#ef4444' }}></div>
+             <div className="tm-info">
+               <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                 <ShieldAlert size={14} color="#ef4444" /> CRITICAL
+               </strong>
+               <p>Severe gridlock detected. Imminent logistics delays.</p>
+             </div>
+           </div>
+         </div>
             
             {/* 🗑️ DELETED the disclaimer text here! */}
             
