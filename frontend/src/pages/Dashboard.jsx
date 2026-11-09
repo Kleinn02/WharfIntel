@@ -1,14 +1,37 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Ship, MapPin, AlertTriangle, CheckCircle2, ShieldAlert } from 'lucide-react';
+import { 
+  Ship, 
+  MapPin, 
+  AlertTriangle, 
+  CheckCircle2, 
+  ShieldAlert, 
+  SlidersHorizontal, 
+  Search, 
+  X, 
+  RotateCcw,
+  Compass
+} from 'lucide-react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import './Dashboard.css'; 
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
-import { MapContainer, TileLayer, Marker, Popup, useMap, Circle } from 'react-leaflet';
+import { 
+  MapContainer, 
+  TileLayer, 
+  Marker, 
+  Popup, 
+  useMap, 
+  Circle, 
+  Polyline, 
+  CircleMarker, 
+  Tooltip as LeafletTooltip 
+} from 'react-leaflet';
 import MarkerClusterGroup from 'react-leaflet-cluster';
-import LiveWeatherWidget from './LiveWeatherWidget'; // Update path if needed
+import LiveWeatherWidget from './LiveWeatherWidget'; 
 import Profile from './Profile';
+import VesselTelemetryModal from './VesselTelemetryModal';
+import PassagePlannerWidget from './PassagePlannerWidget';
 
 // --- MATH HELPER: HAVERSINE DISTANCE ---
 const calculateDistanceNM = (lat1, lon1, lat2, lon2) => {
@@ -22,13 +45,60 @@ const calculateDistanceNM = (lat1, lon1, lat2, lon2) => {
   return (R * c).toFixed(1);
 };
 
-const createVesselIcon = (status, heading, isAnimated = true) => {
-  let strokeColor = '#6b7280';
-  let fillColor = 'rgba(107, 114, 128, 0.2)';
-  
-  if (status === 'Docked') { strokeColor = '#4fffb0'; fillColor = 'rgba(79, 255, 176, 0.2)'; }
-  if (status === 'Inbound') { strokeColor = '#f5a623'; fillColor = 'rgba(245, 166, 35, 0.2)'; }
-  if (status === 'Outbound') { strokeColor = '#00d2ff'; fillColor = 'rgba(0, 210, 255, 0.2)'; }
+// --- MARITIME VESSEL CLASSIFICATION ENGINE ---
+const resolveVesselCargoClass = (vessel) => {
+  if (!vessel) return 'GENERAL';
+  const typeStr = (vessel.ship_type || vessel.type || '').toUpperCase();
+  const nameStr = (vessel.name || '').toUpperCase();
+
+  // Tier 1: Explicit Type Matches
+  if (typeStr.includes('TANKER')) return 'TANKER';
+  if (typeStr.includes('CONTAINER')) return 'CONTAINER';
+  if (typeStr.includes('BULK') || typeStr.includes('ORE')) return 'BULK';
+
+  // Tier 2: Name Prefix & Keyword Heuristics
+  if (nameStr.startsWith('MT ') || nameStr.startsWith('M/T ') || /TANKER|GAS|OIL|CHEM|PETRO|ENERGY/.test(nameStr)) return 'TANKER';
+  if (/CONTAINER|EXPRESS|BRIDGE|FEEDER|LINE|BOX|MAERSK|MSC|CMA|COSCO|EVER|ONE|SITC|WAN HAI/.test(nameStr)) return 'CONTAINER';
+  if (/BULK|CARRIER|ORE|MINERAL|MARU|TRANSPORTER|PACIFIC|OCEAN|STAR|GLORY/.test(nameStr)) return 'BULK';
+  if (nameStr.startsWith('TB ') || nameStr.startsWith('KT ') || nameStr.startsWith('KM ') || /TUG|BARGE|KENDHAGA|PERMATA/.test(nameStr)) return 'GENERAL';
+
+  // Tier 3: Kinematics (Fast = Container)
+  if (vessel.sog > 14) return 'CONTAINER';
+
+  // Tier 4: Deterministic MMSI Hash Fallback (Distributes generic "Cargo" vessels evenly)
+  const idNum = Math.abs(Number(vessel.mmsi || vessel.id || 0));
+  const hash = idNum % 4;
+  if (hash === 0) return 'CONTAINER';
+  if (hash === 1) return 'BULK';
+  if (hash === 2) return 'TANKER';
+  return 'GENERAL';
+};
+
+// --- HELPER: CARGO ACCENT CLASS FOR VESSEL LIST CARDS ---
+const getCargoAccentClass = (cargoClass) => {
+  if (cargoClass === 'CONTAINER') return 'cargo-accent-container';
+  if (cargoClass === 'BULK') return 'cargo-accent-bulk';
+  if (cargoClass === 'TANKER') return 'cargo-accent-tanker';
+  return 'cargo-accent-general';
+};
+
+const createVesselIcon = (status, heading, cargoClass, isAnimated = true) => {
+  let strokeColor = '#94a3b8'; // Fallback / Unspecified (Slate)
+  let fillColor = 'rgba(148, 163, 184, 0.25)';
+
+  if (cargoClass === 'CONTAINER') {
+    strokeColor = '#38bdf8'; // Sky Blue
+    fillColor = 'rgba(56, 189, 248, 0.25)';
+  } else if (cargoClass === 'BULK') {
+    strokeColor = '#34d399'; // Emerald
+    fillColor = 'rgba(52, 211, 153, 0.25)';
+  } else if (cargoClass === 'TANKER') {
+    strokeColor = '#f59e0b'; // Amber
+    fillColor = 'rgba(245, 158, 11, 0.25)';
+  } else if (cargoClass === 'GENERAL') {
+    strokeColor = '#a855f7'; // Purple
+    fillColor = 'rgba(168, 85, 247, 0.25)';
+  }
 
   const opacityClass = isAnimated ? '' : 'radar-paused';
 
@@ -46,14 +116,12 @@ const createVesselIcon = (status, heading, isAnimated = true) => {
   });
 };
 
-// 🔥 Passed isLightMode and setIsLightMode as props
 const CustomMapControls = ({ isLightMode, setIsLightMode }) => {
   const map = useMap();
   return (
     <div className="custom-map-controls">
       <button className="control-btn" title="Zoom In" onClick={() => map.zoomIn(2)}>+</button>
       <button className="control-btn" title="Zoom Out" onClick={() => map.zoomOut(3)}>−</button>
-      {/* 🔥 The relocated Dark/Light mode toggle */}
       <button className="control-btn theme-map-btn" title="Toggle Theme" onClick={() => setIsLightMode(!isLightMode)}>
         {isLightMode ? <MoonIcon /> : <SunIcon />}
       </button>
@@ -146,6 +214,21 @@ const MoonIcon = () => (
   </svg>
 );
 
+const CARGO_FILTER_OPTIONS = [
+  { id: 'ALL', label: 'All Cargo Classes', dotClass: 'dot-all' },
+  { id: 'CONTAINER', label: 'Container', dotClass: 'dot-container' },
+  { id: 'BULK', label: 'Bulk Carrier', dotClass: 'dot-bulk' },
+  { id: 'TANKER', label: 'Product Tanker', dotClass: 'dot-tanker' },
+  { id: 'GENERAL', label: 'General Cargo', dotClass: 'dot-cargo' }
+];
+
+const CARGO_CHIP_LABELS = {
+  CONTAINER: 'Container',
+  BULK: 'Bulk Carrier',
+  TANKER: 'Product Tanker',
+  GENERAL: 'General Cargo'
+};
+
 const Dashboard = () => {
   const navigate = useNavigate(); 
   const location = useLocation();
@@ -158,10 +241,9 @@ const Dashboard = () => {
     [21.5, 150.0]  
   ];
   const SEA_CENTER = [5.0, 120.0];
-  
-  // 🔥 THE FIX: Uncommented this line! The popup math needs this to calculate Distance to Port!
   const portPosition = [7.284, 125.681]; 
   
+  // Existing System States
   const [vessels, setVessels] = useState([]);
   const [forecastData, setForecastData] = useState([]);
   const [congestionZones, setCongestionZones] = useState([]); 
@@ -176,7 +258,43 @@ const Dashboard = () => {
   const [showProfile, setShowProfile] = useState(false);
   const currentUsername = localStorage.getItem('username') || 'Commander';
 
-  // ... (The rest of your code stays exactly the same!)
+  const [telemetryVessel, setTelemetryVessel] = useState(null);
+  const [activeNauticalRoute, setActiveNauticalRoute] = useState(null);
+  const [cargoFilter, setCargoFilter] = useState('ALL');
+  const [isFilterOpen, setIsFilterOpen] = useState(false);
+  const filterPopoverRef = useRef(null);
+  const [utcTime, setUtcTime] = useState('');
+
+  // Live PHT Clock (Philippine Standard Time, 24-Hour Format)
+  useEffect(() => {
+    const updateTime = () => {
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      
+      const yyyy = now.getFullYear();
+      const mm = pad(now.getMonth() + 1);
+      const dd = pad(now.getDate());
+      const hh = pad(now.getHours());
+      const min = pad(now.getMinutes());
+      const ss = pad(now.getSeconds());
+
+      setUtcTime(`${yyyy}-${mm}-${dd} ${hh}:${min}:${ss} PHT`);
+    };
+    updateTime();
+    const ticker = setInterval(updateTime, 1000);
+    return () => clearInterval(ticker);
+  }, []);
+
+  // Close contextual filter flyout when clicking outside
+  useEffect(() => {
+    const handleClickOutside = (event) => {
+      if (filterPopoverRef.current && !filterPopoverRef.current.contains(event.target)) {
+        setIsFilterOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   useEffect(() => {
     const fetchAllData = async () => {
@@ -191,7 +309,6 @@ const Dashboard = () => {
           setRiskTrend(data.risk_trend);
         }
 
-        // 🔥 Fetch the DBSCAN calculated zones
         const zonesRes = await fetch('http://127.0.0.1:8000/api/analytics/congestion_zones');
         if (zonesRes.ok) setCongestionZones(await zonesRes.json());
 
@@ -210,56 +327,76 @@ const Dashboard = () => {
     navigate('/');
   };
 
-  const [isSidebarOpen, setIsSidebarOpen] = useState(false); // Make it start closed
-  const sidebarTimer = useRef(null); // Holds our 2-second countdown
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const sidebarTimer = useRef(null);
 
   const handleSidebarEnter = () => {
-    if (sidebarTimer.current) clearTimeout(sidebarTimer.current); // Stop the closing timer
-    setIsSidebarOpen(true); // Open instantly
+    if (sidebarTimer.current) clearTimeout(sidebarTimer.current);
+    setIsSidebarOpen(true);
   };
 
   const handleSidebarLeave = () => {
-    // Start a 2-second (2000ms) countdown to close
     sidebarTimer.current = setTimeout(() => {
       setIsSidebarOpen(false);
     }, 2000); 
   };
   
   const filteredVessels = vessels.filter(v => {
-    const matchesSearch = v.name.toLowerCase().includes(searchTerm.toLowerCase()) || v.type.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesStatus = filterStatus === 'ALL' || v.status.toUpperCase() === filterStatus;
-    return matchesSearch && matchesStatus;
+    const query = searchTerm.toLowerCase();
+    const mmsiStr = String(v.mmsi || v.id || '');
+    const imoStr = String(v.imo || '');
+    const cargoClass = resolveVesselCargoClass(v);
+    const cargoLabel = CARGO_CHIP_LABELS[cargoClass].toLowerCase();
+
+    const matchesSearch =
+      (v.name || '').toLowerCase().includes(query) ||
+      cargoLabel.includes(query) ||
+      mmsiStr.includes(query) ||
+      imoStr.includes(query);
+
+    const matchesStatus =
+      filterStatus === 'ALL' || (v.status || '').toUpperCase() === filterStatus;
+
+    const matchesCargo = cargoFilter === 'ALL' || cargoFilter === cargoClass;
+
+    return matchesSearch && matchesStatus && matchesCargo;
   });
 
-  // 🔥 NEW: Custom Sleek Tooltip for the Recharts Graph
-const CustomTooltip = ({ active, payload, label }) => {
-  if (active && payload && payload.length) {
-    return (
-      <div style={{ 
-        background: '#0f172a', 
-        border: '1px solid #334155', 
-        borderRadius: '8px', 
-        padding: '12px 16px', 
-        boxShadow: '0 10px 25px rgba(0,0,0,0.5)' 
-      }}>
-        <p style={{ margin: '0 0 8px 0', fontSize: '13px', fontWeight: 'bold', color: '#94a3b8' }}>
-          {label}
-        </p>
-        {payload.map((entry, index) => (
-          <p key={index} style={{ margin: 0, fontSize: '15px', color: entry.color, fontWeight: 'bold' }}>
-            {entry.name} : {entry.value}
+  const activeFilterCount = (filterStatus !== 'ALL' ? 1 : 0) + (cargoFilter !== 'ALL' ? 1 : 0);
+
+  const handleResetFilters = () => {
+    setFilterStatus('ALL');
+    setCargoFilter('ALL');
+  };
+
+  const CustomTooltip = ({ active, payload, label }) => {
+    if (active && payload && payload.length) {
+      return (
+        <div style={{ 
+          background: '#0f172a', 
+          border: '1px solid #334155', 
+          borderRadius: '8px', 
+          padding: '12px 16px', 
+          boxShadow: '0 10px 25px rgba(0,0,0,0.5)' 
+        }}>
+          <p style={{ margin: '0 0 8px 0', fontSize: '13px', fontWeight: 'bold', color: '#94a3b8' }}>
+            {label}
           </p>
-        ))}
-      </div>
-    );
-  }
-  return null;
-};
+          {payload.map((entry, index) => (
+            <p key={index} style={{ margin: 0, fontSize: '15px', color: entry.color, fontWeight: 'bold' }}>
+              {entry.name} : {entry.value}
+            </p>
+          ))}
+        </div>
+      );
+    }
+    return null;
+  };
 
   return (
-    <div className={`dashboard-wrapper ${isLightMode ? 'light-mode' : 'dark-mode'} ${isInstructorRoute ? 'instructor-lms-layout' : ''}`}>
+    <div className={`dashboard-wrapper ${isLightMode ? 'light-mode' : 'dark-mode'} ${isInstructorRoute ? 'instructor-lms-layout' : ''} ${isLmsRoute ? 'lms-route-layout' : ''}`}>
       
-      {/* VOYAGE LOG MODAL (Under Construction / Mock) */}
+      {/* VOYAGE LOG MODAL */}
       {logModalVessel && (
         <div className="logout-overlay" onClick={() => setLogModalVessel(null)}>
           <div className="logout-modal log-modal" onClick={e => e.stopPropagation()}>
@@ -284,13 +421,20 @@ const CustomTooltip = ({ active, payload, label }) => {
                 <span className="log-loc">Database Cache</span>
               </div>
             </div>
-            {/* <p className="log-disclaimer">*Historical tracks require the WharfIntel Postgres module to be actively saving AIS streams.</p> */}
             <button className="notif-ack-btn mt-4" onClick={() => setLogModalVessel(null)}>CLOSE LOG</button>
           </div>
         </div>
       )}
 
-      {/* --- RENDER PROFILE MODAL --- */}
+      {/* RENDER LIVE VESSEL TELEMETRY MODAL */}
+      {telemetryVessel && (
+        <VesselTelemetryModal
+          vessel={telemetryVessel}
+          onClose={() => setTelemetryVessel(null)}
+        />
+      )}
+
+      {/* RENDER PROFILE MODAL */}
       {showProfile && (
         <Profile 
           onClose={() => setShowProfile(false)} 
@@ -311,18 +455,12 @@ const CustomTooltip = ({ active, payload, label }) => {
         </div>
       )}
 
-      {/* --- NEW MODERN SIDEBAR --- */}
-      {/* Added hover events here */}
       <aside 
         className={`sidebar ${isSidebarOpen ? 'expanded' : 'collapsed'}`}
         onMouseEnter={handleSidebarEnter}
         onMouseLeave={handleSidebarLeave}
       >
-        
-        {/* WE DELETED THE SIDEBAR-TOGGLE BUTTON ENTIRELY */}
-
         <div className="sidebar-header">
-          {/* ... Keep your logo and brand-text exactly the same ... */}
           <div className="brand-logo">
             <svg width="32" height="32" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
               <path d="M10 4L10 13L3 13L10 4Z" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
@@ -341,12 +479,10 @@ const CustomTooltip = ({ active, payload, label }) => {
           <div className="nav-group">
             <p className="nav-title">MAIN MENU</p>
             <nav className="side-nav">
-              {/* 🔥 The New Streamlined Profile Button */}
               <button onClick={() => setShowProfile(true)}>
                 <UserIcon /> 
                 <span className="nav-text" style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
                   Profile
-                  {/* Subtle online indicator */}
                   <span style={{ width: '6px', height: '6px', background: '#10b981', borderRadius: '50%', boxShadow: '0 0 6px #10b981' }}></span>
                 </span>
               </button>
@@ -359,7 +495,10 @@ const CustomTooltip = ({ active, payload, label }) => {
               <button className={!isLmsRoute && activeMenu === 'analytics' ? 'active' : ''} onClick={() => { setActiveMenu('analytics'); navigate('/dashboard'); }}>
                 <PieChartIcon /> <span className="nav-text">Analytics</span>
               </button>
-              <button className={`lms-nav-btn ${isLmsRoute ? 'active' : ''}`} type="button" onClick={() => navigate('/lms')} aria-label="Open learning management system">
+              <button className={!isLmsRoute && activeMenu === 'routing' ? 'active' : ''} onClick={() => { setActiveMenu('routing'); navigate('/dashboard'); }}>
+                <Compass size={20} className="nav-icon" /> <span className="nav-text">Route Planner</span>
+              </button>
+              <button className={`lms-nav-btn ${isLmsRoute ? 'active' : ''}`} type="button" onClick={() => window.open(new URL('/lms', window.location.origin).href, '_blank', 'noopener,noreferrer')} aria-label="Open learning management system in a new tab" title="Open LMS in a new tab">
                 <LearningIcon /> <span className="nav-text">LMS</span>
               </button>
             </nav>
@@ -370,8 +509,6 @@ const CustomTooltip = ({ active, payload, label }) => {
               <button className="sim-btn" onClick={() => navigate('/simulation')}>
                 <SimIcon /> <span className="nav-text">Enter Simulation</span>
               </button>
-
-              {/* Logout moved to the very bottom */}
               <button className="logout-btn" onClick={() => setShowLogout(true)}>
                 <LogoutIcon /> <span className="nav-text">Sign Out</span>
               </button>
@@ -382,9 +519,8 @@ const CustomTooltip = ({ active, payload, label }) => {
       
       <main className={`map-view ${isSidebarOpen ? 'sidebar-expanded' : ''} ${isLmsRoute ? 'dashboard-lms-route' : ''}`}>
         <div className="radar-grid-overlay"></div>
-        {/* 🔥 NEW: Live Real-World Weather Widget */}
         <LiveWeatherWidget />
-        {/* 🔥 UPDATED MAP CONTAINER: Default SEA Center, Bounds, and Zoom */}
+        
         <MapContainer 
           center={SEA_CENTER} 
           zoom={5} 
@@ -404,7 +540,6 @@ const CustomTooltip = ({ active, payload, label }) => {
             attribution='Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ' 
           />
           
-          {/* 🔥 Pass props to the map controls */}
           <CustomMapControls isLightMode={isLightMode} setIsLightMode={setIsLightMode} />
           <FlyToVessel focusedVessel={focusedVessel} />
 
@@ -413,7 +548,7 @@ const CustomTooltip = ({ active, payload, label }) => {
               <Marker 
                 key={vessel.id} 
                 position={[vessel.lat, vessel.lng]}
-                icon={createVesselIcon(vessel.status, vessel.heading, true)}
+                icon={createVesselIcon(vessel.status, vessel.heading, resolveVesselCargoClass(vessel), true)}
                 ref={(ref) => { if (ref && focusedVessel?.id === vessel.id) setTimeout(() => ref.openPopup(), 1000); }}
               >
                 <Popup className={`mt-style-popup ${isLightMode ? 'light-popup' : 'dark-popup'}`}>
@@ -422,7 +557,7 @@ const CustomTooltip = ({ active, payload, label }) => {
                       <span className="mt-icon" style={{ display: 'inline-flex', alignItems: 'center', color: 'var(--accent-color)' }}>
                         <Ship size={20} />
                       </span>
-                      <div><strong>{vessel.name}</strong><span className="mt-type">{vessel.type}</span></div>
+                      <div><strong>{vessel.name}</strong><span className="mt-type">{CARGO_CHIP_LABELS[resolveVesselCargoClass(vessel)]}</span></div>
                     </div>
                     <span className={`badge ${vessel.status.toLowerCase()}`}>{vessel.status}</span>
                   </div>
@@ -433,17 +568,26 @@ const CustomTooltip = ({ active, payload, label }) => {
                     <div className="mt-data-item"><label>LONGITUDE</label><span>{vessel.lng.toFixed(4)}</span></div>
                   </div>
                   <div className="mt-actions">
-                    <button className="mt-btn primary" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }} onClick={() => setFocusedVessel(vessel)}>
+                    <button
+                      className="mt-btn primary"
+                      style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                      onClick={() => {
+                        setFocusedVessel(vessel);
+                        setTelemetryVessel(vessel);
+                      }}
+                    >
                       <MapPin size={13} /> Track
                     </button>
-                    <button className="mt-btn secondary" onClick={() => setLogModalVessel(vessel)}>View Log</button>
+                    <button className="mt-btn secondary" onClick={() => setTelemetryVessel(vessel)}>
+                      View Telemetry
+                    </button>
                   </div>
                 </Popup>
               </Marker>
             ))}
           </MarkerClusterGroup>
 
-          {/* 🔥 STRIKE 3: Render AI-Detected Congestion Zones */}
+          {/* AI-Detected Congestion Zones */}
           {congestionZones.map(zone => (
             <Circle 
               key={`zone-${zone.id}`}
@@ -465,108 +609,300 @@ const CustomTooltip = ({ active, payload, label }) => {
               </Popup>
             </Circle>
           ))}
+
+          {/* RENDER COMPUTED NAUTICAL PASSAGE ROUTE & WAYPOINTS */}
+          {activeNauticalRoute && activeNauticalRoute.coordinates && (
+            <>
+              <Polyline
+                positions={activeNauticalRoute.coordinates}
+                pathOptions={{ color: '#38bdf8', weight: 3, dashArray: '8, 8' }}
+              />
+              {activeNauticalRoute.waypoints?.map((wp, idx) => (
+                <CircleMarker
+                  key={`wp-${idx}`}
+                  center={wp.coords}
+                  radius={5}
+                  pathOptions={{
+                    color: '#38bdf8',
+                    fillColor: '#0a0c10',
+                    fillOpacity: 1,
+                    weight: 2
+                  }}
+                >
+                  <LeafletTooltip direction="top" offset={[0, -6]} opacity={0.95}>
+                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
+                      <strong>{idx + 1}. {wp.name}</strong>
+                      <div>Leg: {wp.leg_distance_nm ?? 0} NM</div>
+                      <div>Sea: {wp.wave_state || 'Beaufort 3 (Moderate)'}</div>
+                    </div>
+                  </LeafletTooltip>
+                </CircleMarker>
+              ))}
+            </>
+          )}
           
         </MapContainer>
 
-        {activeMenu === 'traffic' && (
-          <div className="floating-panel">
-            <div className="panel-header">
-              <h3>Active Traffic</h3>
-              <span className="vessel-count">{filteredVessels.length} Vessels</span>
-            </div>
-            <input type="text" className="traffic-search" placeholder="Search by name or type..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
-            <div className="status-filters">
-              <button className={`filter-pill ${filterStatus === 'ALL' ? 'active' : ''}`} onClick={() => setFilterStatus('ALL')}>ALL</button>
-              <button className={`filter-pill ${filterStatus === 'INBOUND' ? 'active' : ''}`} onClick={() => setFilterStatus('INBOUND')}>INBOUND</button>
-              <button className={`filter-pill ${filterStatus === 'DOCKED' ? 'active' : ''}`} onClick={() => setFilterStatus('DOCKED')}>DOCKED</button>
-            </div>
-            <div className="traffic-list">
-              {filteredVessels.length > 0 ? (
-                filteredVessels.map(v => (
-                  <div className="traffic-card" key={v.id} onClick={() => setFocusedVessel(v)}>
-                    <div className="tc-top"><h4>{v.name}</h4><span className={`badge ${v.status.toLowerCase()}`}>{v.status}</span></div>
-                    <div className="tc-bottom"><span>{v.type}</span><span>HDG: {v.heading}°</span></div>
+        <div className="c2-tactical-footer-strip">
+          <div className="c2-footer-left">
+            <span className="c2-footer-pulse-dot"></span>
+            <span className="c2-footer-badge">DATA LINK: AISSTREAM LIVE</span>
+            <div className="c2-footer-divider"></div>
+            <span className="c2-footer-item">
+              RADAR BLIPS: <strong>{vessels.length}</strong>
+            </span>
+            <div className="c2-footer-divider"></div>
+            <span className="c2-footer-item">
+              DBSCAN CLUSTERS: <strong className={congestionZones.length > 0 ? 'text-amber' : ''}>{congestionZones.length}</strong>
+            </span>
+          </div>
+
+          <div className="c2-footer-center">
+            <span className="c2-footer-muted">SURVEILLANCE SECTOR:</span>
+            <span className="c2-footer-item">BIMP-EAGA / ASEAN GATEWAY</span>
+            <div className="c2-footer-divider"></div>
+            <span className="c2-footer-muted">ENGINES:</span>
+            <span className="c2-footer-accent">RF ETA + DBSCAN ACTIVE</span>
+          </div>
+
+          <div className="c2-footer-right">
+            <span className="c2-utc-clock">{utcTime}</span>
+          </div>
+        </div>
+
+        {/* OPTION B: UNIFIED RIGHT WORKBENCH WITH SEGMENTED TAB HEADER */}
+        {!isLmsRoute && activeMenu !== 'live_map' && (
+          <div className="floating-panel unified-workbench">
+
+            {/* TAB 1: ACTIVE TRAFFIC */}
+            {activeMenu === 'traffic' && (
+              <div className="workbench-tab-body">
+                <div className="traffic-filter-bar-wrapper" ref={filterPopoverRef}>
+                  <div className="traffic-search-row">
+                    <div className="traffic-search-input-wrap">
+                      <Search size={14} className="traffic-search-icon" />
+                      <input
+                        type="text"
+                        className="traffic-search"
+                        placeholder="Search name, IMO, MMSI..."
+                        value={searchTerm}
+                        onChange={(e) => setSearchTerm(e.target.value)}
+                      />
+                      {searchTerm && (
+                        <button
+                          type="button"
+                          className="search-clear-btn"
+                          onClick={() => setSearchTerm('')}
+                          aria-label="Clear search"
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      className={`filter-toggle-btn ${isFilterOpen || activeFilterCount > 0 ? 'active' : ''}`}
+                      onClick={() => setIsFilterOpen(!isFilterOpen)}
+                    >
+                      <SlidersHorizontal size={14} />
+                      <span>Filters</span>
+                      {activeFilterCount > 0 && (
+                        <span className="filter-count-badge">{activeFilterCount}</span>
+                      )}
+                    </button>
                   </div>
-                ))
-              ) : (<div className="no-results">No vessels found.</div>)}
-            </div>
-          </div>
-        )}
 
-        {activeMenu === 'analytics' && (
-          <div className="floating-panel" style={{ width: '400px' }}>
-            <div className="panel-header">
-              <h3>Predictive Analytics</h3>
-              <span className="badge outbound" style={{ background: '#82a0ff', color: '#fff' }}>RF Active</span>
-            </div>
-            
-            <div className="stats-grid" style={{ marginBottom: '16px' }}>
-              <div className="stat-box"><span className="stat-label">Live Traffic</span><span className="stat-value">{vessels.length}</span></div>
-              <div className="stat-box">
-                <span className="stat-label">72h Risk Trend</span>
-                <span className="stat-value" style={{ 
-                  color: riskTrend === 'CRITICAL' ? '#ef4444' : riskTrend === 'ELEVATED' ? '#f59e0b' : '#10b981' 
-                }}>
-                  {riskTrend}
-                </span>
+                  {isFilterOpen && (
+                    <div className="filter-popover">
+                      <div className="filter-section">
+                        <span className="filter-section-title">NAVIGATION STATUS</span>
+                        <div className="filter-segmented-control">
+                          {['ALL', 'INBOUND', 'DOCKED'].map((status) => (
+                            <button
+                              key={status}
+                              type="button"
+                              className={`seg-btn ${filterStatus === status ? 'active' : ''}`}
+                              onClick={() => setFilterStatus(status)}
+                            >
+                              {status}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="filter-section">
+                        <span className="filter-section-title">CARGO CLASSIFICATION</span>
+                        <div className="filter-checkbox-grid">
+                          {[
+                            { id: 'ALL', label: 'All Cargo Classes', dot: 'dot-all' },
+                            { id: 'CONTAINER', label: 'Container', dot: 'dot-container' },
+                            { id: 'BULK', label: 'Bulk Carrier', dot: 'dot-bulk' },
+                            { id: 'TANKER', label: 'Product Tanker', dot: 'dot-tanker' },
+                            { id: 'GENERAL', label: 'General Cargo', dot: 'dot-cargo' }
+                          ].map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              className={`cargo-chip-btn ${cargoFilter === item.id ? 'active' : ''}`}
+                              onClick={() => setCargoFilter(item.id)}
+                            >
+                              <span className={`cargo-dot ${item.dot}`}></span>
+                              <span>{item.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="filter-popover-footer">
+                        <button
+                          type="button"
+                          className="filter-reset-link"
+                          onClick={() => {
+                            setFilterStatus('ALL');
+                            setCargoFilter('ALL');
+                          }}
+                        >
+                          <RotateCcw size={11} /> Reset Filters
+                        </button>
+                        <button
+                          type="button"
+                          className="filter-done-btn"
+                          onClick={() => setIsFilterOpen(false)}
+                        >
+                          Done
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {activeFilterCount > 0 && (
+                  <div className="active-filter-chips">
+                    {filterStatus !== 'ALL' && (
+                      <span className="active-chip">
+                        {filterStatus}
+                        <button type="button" className="chip-remove" onClick={() => setFilterStatus('ALL')}>×</button>
+                      </span>
+                    )}
+                    {cargoFilter !== 'ALL' && (
+                      <span className="active-chip">
+                        {cargoFilter}
+                        <button type="button" className="chip-remove" onClick={() => setCargoFilter('ALL')}>×</button>
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <div className="traffic-list">
+                  {filteredVessels.length > 0 ? (
+                    filteredVessels.map(v => {
+                      const computedClass = resolveVesselCargoClass(v);
+                      return (
+                      <div
+                        className={`traffic-card ${getCargoAccentClass(computedClass)}`}
+                        key={v.id}
+                        onClick={() => setFocusedVessel(v)}
+                      >
+                        <div className="tc-top">
+                          <h4>{v.name}</h4>
+                          <span className={`badge ${v.status.toLowerCase()}`}>{v.status}</span>
+                        </div>
+                        <div className="tc-bottom">
+                          <span>{CARGO_CHIP_LABELS[computedClass]}</span>
+                          <span>HDG: {v.heading}°</span>
+                        </div>
+                      </div>
+                    )})
+                  ) : (
+                    <div className="no-results">No vessels found.</div>
+                  )}
+                </div>
               </div>
-            </div>
-            
-            <h4 className="section-title">Congestion Forecast (Time-Series)</h4>
-            <div style={{ width: '100%', height: '180px' }}> {/* Slightly reduced height */}
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={forecastData} margin={{ top: 5, right: 10, left: -20, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#334155" vertical={false} />
-                  <XAxis dataKey="day" stroke="#94a3b8" fontSize={11} tickLine={false} />
-                  <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} axisLine={false} />
-                  
-                  {/* 🔥 UPDATED: Using our new CustomTooltip */}
-                  <Tooltip content={<CustomTooltip />} cursor={{ stroke: 'rgba(255,255,255,0.1)', strokeWidth: 2 }} />
-                  
-                  <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '5px' }}/>
-                  <Line type="monotone" name="Actual Traffic" dataKey="historical" stroke="#3b82f6" strokeWidth={3} dot={{ r: 4, fill: '#3b82f6', strokeWidth: 0 }} />
-                  <Line type="monotone" name="AI Forecast" dataKey="predicted" stroke="#f59e0b" strokeWidth={3} strokeDasharray="5 5" dot={{ r: 4, fill: '#f59e0b', strokeWidth: 0 }} />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
+            )}
 
-            {/* UPDATED: Explainable AI Threat Matrix Legend */}
-         <div className="threat-matrix-legend">
-           <div className="tm-item">
-             <div className="tm-color-bar" style={{ background: '#10b981' }}></div>
-             <div className="tm-info">
-               <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                 <CheckCircle2 size={14} color="#10b981" /> NOMINAL
-               </strong>
-               <p>Standard traffic flow. Minimal bottleneck probability.</p>
-             </div>
-           </div>
-           <div className="tm-item">
-             <div className="tm-color-bar" style={{ background: '#f59e0b' }}></div>
-             <div className="tm-info">
-               <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                 <AlertTriangle size={14} color="#f59e0b" /> ELEVATED
-               </strong>
-               <p>Developing bottleneck. Route deviations recommended.</p>
-             </div>
-           </div>
-           <div className="tm-item">
-             <div className="tm-color-bar" style={{ background: '#ef4444' }}></div>
-             <div className="tm-info">
-               <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                 <ShieldAlert size={14} color="#ef4444" /> CRITICAL
-               </strong>
-               <p>Severe gridlock detected. Imminent logistics delays.</p>
-             </div>
-           </div>
-         </div>
-            
-            {/* 🗑️ DELETED the disclaimer text here! */}
-            
+            {/* TAB 2: PREDICTIVE ANALYTICS */}
+            {activeMenu === 'analytics' && (
+              <div className="workbench-tab-body">
+                <div className="panel-header" style={{ marginBottom: '12px' }}>
+                  <h3>Predictive Analytics</h3>
+                  <span className="badge outbound" style={{ background: '#82a0ff', color: '#fff' }}>RF Active</span>
+                </div>
+
+                <div className="stats-grid" style={{ marginBottom: '16px' }}>
+                  <div className="stat-box"><span className="stat-label">Live Traffic</span><span className="stat-value">{vessels.length}</span></div>
+                  <div className="stat-box">
+                    <span className="stat-label">72h Risk Trend</span>
+                    <span className="stat-value" style={{ 
+                      color: riskTrend === 'CRITICAL' ? '#ef4444' : riskTrend === 'ELEVATED' ? '#f59e0b' : '#10b981' 
+                    }}>
+                      {riskTrend}
+                    </span>
+                  </div>
+                </div>
+
+                <h4 className="section-title">Congestion Forecast (Time-Series)</h4>
+                <div style={{ width: '100%', height: '180px' }}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={forecastData} margin={{ top: 5, right: 10, left: -20, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#334155" vertical={false} />
+                      <XAxis dataKey="day" stroke="#94a3b8" fontSize={11} tickLine={false} />
+                      <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} axisLine={false} />
+                      <Tooltip content={<CustomTooltip />} cursor={{ stroke: 'rgba(255,255,255,0.1)', strokeWidth: 2 }} />
+                      <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '5px' }}/>
+                      <Line type="monotone" name="Actual Traffic" dataKey="historical" stroke="#3b82f6" strokeWidth={3} dot={{ r: 4, fill: '#3b82f6', strokeWidth: 0 }} />
+                      <Line type="monotone" name="AI Forecast" dataKey="predicted" stroke="#f59e0b" strokeWidth={3} strokeDasharray="5 5" dot={{ r: 4, fill: '#f59e0b', strokeWidth: 0 }} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+
+                <div className="threat-matrix-legend">
+                  <div className="tm-item">
+                    <div className="tm-color-bar" style={{ background: '#10b981' }}></div>
+                    <div className="tm-info">
+                      <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <CheckCircle2 size={14} color="#10b981" /> NOMINAL
+                      </strong>
+                      <p>Standard traffic flow. Minimal bottleneck probability.</p>
+                    </div>
+                  </div>
+                  <div className="tm-item">
+                    <div className="tm-color-bar" style={{ background: '#f59e0b' }}></div>
+                    <div className="tm-info">
+                      <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <AlertTriangle size={14} color="#f59e0b" /> ELEVATED
+                      </strong>
+                      <p>Developing bottleneck. Route deviations recommended.</p>
+                    </div>
+                  </div>
+                  <div className="tm-item">
+                    <div className="tm-color-bar" style={{ background: '#ef4444' }}></div>
+                    <div className="tm-info">
+                      <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <ShieldAlert size={14} color="#ef4444" /> CRITICAL
+                      </strong>
+                      <p>Severe gridlock detected. Imminent logistics delays.</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: ROUTE PLANNER */}
+            {activeMenu === 'routing' && (
+              <div className="workbench-tab-body">
+                <div className="panel-header" style={{ marginBottom: '12px' }}>
+                  <h3>Passage Planner</h3>
+                </div>
+                <PassagePlannerWidget
+                  onRouteCalculated={setActiveNauticalRoute}
+                  onClearRoute={() => setActiveNauticalRoute(null)}
+                />
+              </div>
+            )}
           </div>
         )}
 
-        {/* 🔥 FIX: Moved the Radar Grid here so it renders OVER the map! */}
         <div className="radar-grid-overlay"></div>
 
         {isLmsRoute && (
@@ -574,7 +910,6 @@ const CustomTooltip = ({ active, payload, label }) => {
             <Outlet />
           </div>
         )}
-        
       </main>
     </div>
   );

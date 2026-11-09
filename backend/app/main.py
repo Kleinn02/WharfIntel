@@ -119,32 +119,79 @@ async def fetch_ais_stream():
     subscribe_message = {
         "APIKey": api_key,
         "BoundingBoxes": bounding_box,
-        "FilterMessageTypes": ["PositionReport"]
+        "FilterMessageTypes": ["PositionReport", "ShipStaticData"]
     }
 
     while True:
         try:
             async with websockets.connect("wss://stream.aisstream.io/v0/stream") as websocket:
                 await websocket.send(json.dumps(subscribe_message))
-                print("📡 RADAR ACTIVE: Monitoring real-world AIS traffic...")
+                print("📡 RADAR ACTIVE: Monitoring real-world AIS traffic & static voyage data...")
                 async for message_json in websocket:
                     message = json.loads(message_json)
-                    if message["MessageType"] == "PositionReport":
-                        meta = message["MetaData"]
+                    msg_type = message.get("MessageType")
+                    meta = message.get("MetaData", {})
+                    mmsi = meta.get("MMSI")
+                    if not mmsi:
+                        continue
+
+                    # 1. LIVE KINEMATICS & POSITIONAL UPDATES (Message 1, 2, 3)
+                    if msg_type == "PositionReport":
                         report = message["Message"]["PositionReport"]
-                        mmsi = meta["MMSI"]
                         lat, lng = report.get("Latitude", 0), report.get("Longitude", 0)
                         
                         if -11.0 <= lat <= 21.0 and 92.0 <= lng <= 141.0:
                             raw_name = meta.get("ShipName")
+                            sog = round(float(report.get("Sog", 0.0)), 1)
+                            cog = round(float(report.get("Cog", 0.0)), 1)
+                            hdg = report.get("TrueHeading", 0)
+                            if hdg == 511:
+                                hdg = int(cog)
+
+                            existing = LIVE_VESSELS.get(mmsi, {})
                             LIVE_VESSELS[mmsi] = {
                                 "id": str(mmsi),
-                                "name": raw_name.strip() if raw_name else f"Unknown {mmsi}",
-                                "type": "Cargo", 
-                                "lat": lat, "lng": lng,
-                                "status": "Inbound" if report.get("Sog", 0) > 0.5 else "Docked", 
-                                "heading": report.get("TrueHeading", 0) if report.get("TrueHeading") != 511 else 0
+                                "mmsi": str(mmsi),
+                                "name": raw_name.strip() if raw_name else existing.get("name", f"Unknown {mmsi}"),
+                                "type": existing.get("type", "Cargo"),
+                                "ship_type": existing.get("ship_type", "Cargo"),
+                                "lat": lat,
+                                "lng": lng,
+                                "sog": sog,
+                                "cog": cog,
+                                "heading": hdg,
+                                "status": "Inbound" if sog > 0.5 else "Docked",
+                                "destination": existing.get("destination", "EN ROUTE"),
+                                "draft": existing.get("draft", None),
+                                "imo": existing.get("imo", None),
+                                "callsign": existing.get("callsign", None),
+                                "eta": existing.get("eta", None)
                             }
+
+                    # 2. VOYAGE & STATIC SHIP METRICS (Message 5)
+                    elif msg_type == "ShipStaticData":
+                        static_data = message["Message"]["ShipStaticData"]
+                        dest = static_data.get("Destination", "").strip().upper()
+                        draught = round(float(static_data.get("MaximumStaticDraught", 0.0)), 1)
+                        imo_num = static_data.get("ImoNumber")
+                        call_sign = static_data.get("CallSign", "").strip().upper()
+                        raw_eta = static_data.get("Eta", {})
+
+                        formatted_eta = None
+                        if raw_eta and raw_eta.get("Month") and raw_eta.get("Day"):
+                            formatted_eta = f"2026-{str(raw_eta.get('Month')).zfill(2)}-{str(raw_eta.get('Day')).zfill(2)} {str(raw_eta.get('Hour', 0)).zfill(2)}:{str(raw_eta.get('Minute', 0)).zfill(2)} UTC"
+
+                        if mmsi in LIVE_VESSELS:
+                            if dest:
+                                LIVE_VESSELS[mmsi]["destination"] = dest
+                            if draught > 0:
+                                LIVE_VESSELS[mmsi]["draft"] = draught
+                            if imo_num:
+                                LIVE_VESSELS[mmsi]["imo"] = imo_num
+                            if call_sign:
+                                LIVE_VESSELS[mmsi]["callsign"] = call_sign
+                            if formatted_eta:
+                                LIVE_VESSELS[mmsi]["eta"] = formatted_eta
         except Exception as e:
             print(f"⚠️ Radar link interrupted: {e}. Reconnecting...")
             await asyncio.sleep(5)
@@ -326,8 +373,9 @@ def get_user_profile(username: str, db: Session = Depends(get_db)):
     #     expires = datetime.fromisoformat(b["expiresAt"])
     #     if now < expires:
     #         valid_boosters.append(b)
+    now = datetime.utcnow()
     valid_boosters = []
-    for b in user.active_boosters:
+    for b in user.active_boosters or []:
         # 🔥 Only process it if it's a new dictionary format
         if isinstance(b, dict) and "expiresAt" in b:
             expires = datetime.fromisoformat(b["expiresAt"])

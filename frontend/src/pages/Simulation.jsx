@@ -34,7 +34,20 @@ const DESTINATION_PRICING = {
   "Jakarta, Indonesia": 19000, "Muara, Brunei": 11000, "Yangon, Myanmar": 17000, "Dili, Timor-Leste": 6000
 };
 
-// Coordinate lookup for Interactive Route Hover Previews (All 11 ASEAN Nations)
+// --- MULTI-VESSEL COMMODITY PRESETS ---
+const COMMODITY_PRESETS = [
+  { group: "Container Ships", items: ["Cavendish Bananas", "Fresh Pineapples", "Consumer Electronics", "FMCG Goods"] },
+  { group: "Bulk Carriers", items: ["Raw Nickel Ore", "Steam Coal", "Agricultural Grains", "Clinker"] },
+  { group: "Product Tankers", items: ["Refined Automotive Diesel (ULSD)", "Clean Aviation Kerosene", "Petrochemicals"] },
+  { group: "General Cargo Vessels", items: ["Structural Steel Coils", "Heavy Industrial Machinery", "Bagged Cement"] }
+];
+
+const resolveCategoryFromCommodity = (commodity) => {
+  if (['Cavendish Bananas', 'Fresh Pineapples', 'Agricultural Grains'].includes(commodity)) return 'Perishable (Food) — Spoilage Risk';
+  if (['Consumer Electronics'].includes(commodity)) return 'Electronics — Secure Transit';
+  if (['Refined Automotive Diesel (ULSD)', 'Clean Aviation Kerosene', 'Petrochemicals'].includes(commodity)) return 'Hazardous (Fuel) — Chemical Protocol';
+  return 'Raw Materials — Standard';
+};
 const DESTINATION_COORDINATES = {
   "Panabo Wharf": [7.300, 125.650],
   "Davao City Port": [7.284, 125.681],
@@ -225,10 +238,10 @@ const Simulation = () => {
   const [debriefEvent, setDebriefEvent] = useState(null); // 📊 Tracks Phase D Post-Voyage Analytics Debrief Modal
   const [useLegacyQuiz, setUseLegacyQuiz] = useState(false); // 🔥 Keeps quiz hidden unless toggled!
   const [ticketForm, setTicketForm] = useState({
-    cargo: '',
-    weight: '1500',
+    cargo: 'Cavendish Bananas',
+    weight: '25000',
     destination: '',
-    type: 'Perishable (Food)',
+    type: 'Perishable (Food) — Spoilage Risk',
     scale: 'Global',
     incoterm: 'CIF',
     teuCount: 1
@@ -1489,20 +1502,50 @@ const Simulation = () => {
             <div className="panel-header"><h3>Deploy Logistics</h3></div>
             <form onSubmit={handleLaunchRoute} className="sim-export-form">
               <div className="form-group">
-                <label>Cargo Type</label>
+                <label>Cargo Specification</label>
+                <select
+                  value={ticketForm.cargo}
+                  onChange={e => {
+                    const newCargo = e.target.value;
+                    let suggestedWeight = '25000';
+                    if (newCargo.includes('Nickel') || newCargo.includes('Coal')) suggestedWeight = '50000';
+                    else if (newCargo.includes('Machinery') || newCargo.includes('Steel')) suggestedWeight = '32000';
+                    else if (newCargo.includes('Electronics')) suggestedWeight = '5000';
+                    
+                    setTicketForm({
+                      ...ticketForm, 
+                      cargo: newCargo,
+                      type: resolveCategoryFromCommodity(newCargo),
+                      weight: suggestedWeight
+                    });
+                  }}
+                  className="modern-select"
+                >
+                  {COMMODITY_PRESETS.map(group => (
+                    <optgroup key={group.group} label={group.group}>
+                      {group.items.map(item => (
+                        <option key={item} value={item}>{item}</option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+              </div>
+              
+              <div className="form-group">
+                <label style={{ color: 'var(--accent-blue)' }}>Goods Category [AUTO-LOCKED]</label>
                 <input
                   type="text"
-                  required
-                  placeholder="e.g., Cavendish Bananas"
-                  value={ticketForm.cargo}
-                  onChange={e => setTicketForm({...ticketForm, cargo: e.target.value})}
+                  disabled={true}
+                  value={ticketForm.type}
                   className="modern-input"
+                  style={{ opacity: 0.7, cursor: 'not-allowed', color: 'var(--accent-blue)' }}
                 />
               </div>
-              {/* Row A (Payload Specs): Weight (kg) & Container Allocation (TEU) */}
+
+              {/* Row A (Payload Specs): Weight (kg) & Vessel Stowage Allocation */}
               <div className="form-row">
                 <div className="form-group" style={{ flex: 1 }}>
-                  <label>Weight (kg)</label>
+                  <label>Gross Weight (kg)</label>
                   <select 
                     value={ticketForm.weight} 
                     onChange={e => {
@@ -1527,39 +1570,53 @@ const Simulation = () => {
                   </select>
                 </div>
                 <div className="form-group" style={{ flex: 1 }}>
-                  <label>Container Allocation (TEU)</label>
+                  <label>
+                    {COMMODITY_PRESETS[0].items.includes(ticketForm.cargo) ? 'Container Allocation (TEU)' : 'Vessel Stowage Allocation'}
+                  </label>
                   <select
                     value={activeTeuCount}
                     onChange={e => setTicketForm({ ...ticketForm, teuCount: Number(e.target.value) })}
                     className="modern-select"
                   >
-                    <option value={1}>1 TEU (20ft Std)</option>
-                    <option value={2}>2 TEU (Dual)</option>
-                    <option value={3}>3 TEU (Triple)</option>
+                    {COMMODITY_PRESETS[0].items.includes(ticketForm.cargo) ? (
+                      <>
+                        <option value={1}>1 TEU (20ft Std)</option>
+                        <option value={2}>2 TEU (Dual)</option>
+                        <option value={3}>3 TEU (Triple)</option>
+                      </>
+                    ) : COMMODITY_PRESETS[2].items.includes(ticketForm.cargo) ? (
+                      <>
+                        <option value={1}>Cargo Tank 1 (Port)</option>
+                        <option value={2}>Cargo Tank 2 (Center)</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value={1}>Cargo Hold 1 (Fwd)</option>
+                        <option value={2}>Cargo Hold 2 (Mid)</option>
+                        <option value={3}>Cargo Hold 3 (Aft)</option>
+                      </>
+                    )}
                   </select>
                 </div>
               </div>
 
-              {/* Compact VGM Status Pill immediately beneath Row A */}
-              <div className={`vgm-badge ${isVgmOverload ? 'vgm-overload' : 'vgm-verified'}`}>
-                {isVgmOverload ? (
-                  <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
-                    <AlertTriangle size={13} /> VGM OVERLOAD: Exceeds 25,000 kg (25 Tons) crane safety limit per container
-                  </span>
+              {/* Dynamic Compliance Pill based on Vessel Class */}
+              <div className={`vgm-badge ${isVgmOverload && COMMODITY_PRESETS[0].items.includes(ticketForm.cargo) ? 'vgm-overload' : 'vgm-verified'}`}>
+                {COMMODITY_PRESETS[0].items.includes(ticketForm.cargo) ? (
+                  isVgmOverload ? (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
+                      <AlertTriangle size={13} /> VGM OVERLOAD: Exceeds 25,000 kg (25 Tons) crane safety limit
+                    </span>
+                  ) : (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
+                      <CheckCircle2 size={13} /> [VGM VERIFIED: {activeTeuCount} TEU ({(weightKg / activeTeuCount / 1000).toFixed(1)}t / container)]
+                    </span>
+                  )
                 ) : (
                   <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
-                    <CheckCircle2 size={13} /> [VGM VERIFIED: {activeTeuCount} TEU ({(weightKg / activeTeuCount / 1000).toFixed(1)}t / container)]
+                    <CheckCircle2 size={13} /> [CERTIFIED DRAFT SURVEY: {ticketForm.weight} kg CLEAR]
                   </span>
                 )}
-              </div>
-
-              <div className="form-group">
-                <label>Goods Category</label>
-                <select value={ticketForm.type} onChange={e => setTicketForm({...ticketForm, type: e.target.value})} className="modern-select">
-                  <option value="Perishable (Food)">Perishable (Food) — Spoilage Risk</option>
-                  <option value="Electronics">Electronics — Secure Transit</option>
-                  <option value="Raw Materials">Raw Materials — Standard</option>
-                </select>
               </div>
 
               {/* Module 1: Incoterms 2020 Selector with Concise Option Labels */}

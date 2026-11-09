@@ -1,0 +1,532 @@
+/* ==========================================================================
+   PASSAGE PLANNER MODULE (2-PAGE SLIDER)
+   100% VANILLA CSS CONSUMING DASHBOARD VARS
+   ========================================================================== */
+
+.ppw-embedded-module {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  overflow: hidden;
+}
+
+/* --- SLIDER MECHANICS --- */
+.ppw-slider-container {
+  width: 100%;
+  flex: 1;
+  overflow: hidden;
+  position: relative;
+}
+
+.ppw-slider {
+  display: flex;
+  width: 200%; /* 2 pages */
+  height: 100%;
+  transition: transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+
+.ppw-slider-container.page-1 .ppw-slider { transform: translateX(0); }
+.ppw-slider-container.page-2 .ppw-slider { transform: translateX(-50%); }
+
+.ppw-page {
+  width: 50%;
+  height: 100%;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding-right: 6px;
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-heavy) transparent;
+}
+
+.ppw-page::-webkit-scrollbar { width: 5px; }
+.ppw-page::-webkit-scrollbar-thumb { background-color: var(--border-heavy); border-radius: 4px; }
+
+.ppw-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 20px;
+}
+
+/* --- PAGE 1: SETUP CARDS --- */
+.ppw-setup-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ppw-card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ppw-icon-circle {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ppw-icon-circle.origin { background: rgba(16, 185, 129, 0.15); color: #10b981; }
+.ppw-icon-circle.dest { background: rgba(6, 182, 212, 0.15); color: #06b6d4; }
+.ppw-icon-circle.kin { background: rgba(168, 85, 247, 0.15); color: #a855f7; }
+
+.ppw-card-header label {
+  font-size: 10px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  letter-spacing: 0.5px;
+}
+
+.ppw-input-wrap {
+  position: relative;
+}
+
+/* Custom Tactical Select Dropdown */
+.ppw-custom-select {
+  width: 100%;
+  appearance: none;
+  background-color: var(--bg-main);
+  border: 1px solid var(--border-heavy);
+  border-radius: 8px;
+  padding: 10px 32px 10px 12px;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  outline: none;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 16px;
+}
+
+.ppw-custom-select:focus {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.15);
+}
+
+.ppw-custom-select optgroup {
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-weight: 700;
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.ppw-custom-select option {
+  background: var(--bg-main);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+/* Schedule Row */
+.ppw-schedule-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  margin-top: 2px;
+  border-top: 1px dashed var(--border-heavy);
+}
+
+.ppw-schedule-label {
+  font-size: 9px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  flex: 1;
+}
+
+.ppw-datetime-input {
+  background: transparent;
+  border: none;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  outline: none;
+  cursor: pointer;
+}
+.ppw-datetime-input::-webkit-calendar-picker-indicator {
+  filter: invert(1);
+  opacity: 0.5;
+  cursor: pointer;
+}
+
+/* Kinematics Grid */
+.ppw-row-2col {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr;
+  gap: 10px;
+}
+
+.ppw-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ppw-sub-label {
+  font-size: 9px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  padding-left: 2px;
+}
+
+.ppw-text-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg-main);
+  border: 1px solid var(--border-heavy);
+  border-radius: 8px;
+  padding: 10px 12px;
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+  transition: all 0.2s ease;
+}
+.ppw-field.mono-font .ppw-text-input { font-family: var(--font-mono); font-weight: bold; }
+.ppw-text-input:focus { border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.15); }
+
+/* Tactical Custom Toggle */
+.ppw-setup-card.hazard-card {
+  background: rgba(0, 0, 0, 0.15);
+  border-color: var(--border-heavy);
+}
+
+.ppw-hazard-toggle-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+}
+
+.ppw-toggle-switch {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.ppw-toggle-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.ppw-slider-toggle {
+  position: absolute;
+  cursor: pointer;
+  top: 0; left: 0; right: 0; bottom: 0;
+  background-color: var(--border-heavy);
+  transition: .3s;
+  border-radius: 20px;
+}
+
+.ppw-slider-toggle:before {
+  position: absolute;
+  content: "";
+  height: 14px;
+  width: 14px;
+  left: 3px;
+  bottom: 3px;
+  background-color: var(--text-secondary);
+  transition: .3s;
+  border-radius: 50%;
+}
+
+.ppw-toggle-switch input:checked + .ppw-slider-toggle {
+  background-color: rgba(56, 189, 248, 0.2);
+  border: 1px solid #38bdf8;
+}
+
+.ppw-toggle-switch input:checked + .ppw-slider-toggle:before {
+  transform: translateX(14px);
+  background-color: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.6);
+}
+
+.ppw-hazard-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ppw-hazard-text strong { font-size: 11px; color: var(--text-primary); }
+.ppw-hazard-text span { font-size: 10px; color: var(--text-secondary); }
+
+.ppw-error {
+  font-size: 11px;
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+
+/* Primary Button */
+.ppw-btn-compute.primary {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgba(56, 189, 248, 0.12);
+  color: #38bdf8;
+  border: 1px solid #38bdf8;
+  border-radius: 8px;
+  padding: 14px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  margin-top: 4px;
+}
+
+.ppw-btn-compute.primary:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.22);
+  box-shadow: 0 0 16px rgba(56, 189, 248, 0.3);
+  transform: translateY(-1px);
+}
+
+.ppw-btn-compute.primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* --- PAGE 2: EXECUTION & TELEMETRY --- */
+.ppw-page2-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-heavy);
+  margin-bottom: 12px;
+}
+
+.ppw-btn-back {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 4px 0;
+  transition: color 0.2s;
+}
+.ppw-btn-back:hover { color: var(--text-primary); }
+
+.ppw-corridor-badge {
+  display: flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-color);
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--text-muted);
+}
+
+.ppw-execution-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 20px;
+}
+
+/* Metrics Grid */
+.ppw-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.ppw-metric {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 12px 8px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ppw-metric-label {
+  font-size: 9px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.ppw-metric strong {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  color: #38bdf8;
+}
+
+.ppw-hazard-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #f59e0b;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+/* Waypoint Feed */
+.ppw-waypoint-feed-container {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.ppw-section-title {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--text-secondary);
+  letter-spacing: 0.5px;
+}
+
+.ppw-waypoint-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ppw-wp-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.ppw-wp-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ppw-wp-sequence {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.15);
+  color: #38bdf8;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ppw-wp-details {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: hidden;
+}
+
+.ppw-wp-details strong {
+  font-size: 12px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ppw-wp-seastate {
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.ppw-wp-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ppw-wp-eta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.ppw-wp-dist {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--accent-color);
+}
+
+/* Footer Ghost Button */
+.ppw-footer-actions {
+  margin-top: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-heavy);
+}
+
+.ppw-btn-ghost-clear {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 12px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.ppw-btn-ghost-clear:hover {
+  color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.05);
+}
