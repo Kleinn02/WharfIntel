@@ -84,7 +84,7 @@ const AuthPage = ({ initialMode, onClose }) => {
           const destination = data.role === 'admin'
             ? '/admin'
             : data.role === 'instructor'
-              ? '/lms/instructor'
+              ? '/instructor'
               : '/dashboard';
           navigate(destination, { replace: true });
 
@@ -107,7 +107,7 @@ const AuthPage = ({ initialMode, onClose }) => {
           setMessage("Instructor account created. Opening your dashboard...");
           localStorage.setItem('username', loginData.user || username);
           localStorage.setItem('role', loginData.role);
-          navigate('/lms/instructor', { replace: true });
+          navigate('/instructor', { replace: true });
           setUsername(""); setPassword(""); setConfirmPassword(""); setInstructorInviteCode("");
         } else {
           setIsSuccess(true);

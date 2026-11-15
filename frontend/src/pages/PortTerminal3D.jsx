@@ -9,39 +9,81 @@ const CAMERA_MODES = [
   { id: 4, key: '4', label: 'BRIDGE' }
 ];
 
+const resolveContainerPalette = (catStr = '', cargoStr = '') => {
+  const cLower = String(catStr).toLowerCase();
+  const nameLower = String(cargoStr).toLowerCase();
+  const isElec = cLower.includes('electronic');
+  const isRaw = cLower.includes('raw');
+  const isPerish =
+    !isElec &&
+    !isRaw &&
+    (cLower.includes('perishable') || nameLower.includes('banana') || nameLower.includes('food'));
+
+  if (isPerish) {
+    return { primaryHex: 0xf8fafc, stripeHex: 0x38bdf8, isPerishable: true, isElectronics: false };
+  }
+  if (isElec) {
+    return { primaryHex: 0x1e3a8a, stripeHex: 0x60a5fa, isPerishable: false, isElectronics: true };
+  }
+  return { primaryHex: 0x059669, stripeHex: 0xfacc15, isPerishable: false, isElectronics: false };
+};
+
+const resolveBayLocalX = (slotStr = '', idx = 0) => {
+  const upper = String(slotStr).toUpperCase();
+  if (upper.includes('BAY 02')) return -12;
+  if (upper.includes('BAY 06')) return 12;
+  if (upper.includes('BAY 04')) return 0;
+  return idx === 0 ? 0 : idx === 1 ? -12 : 12;
+};
+
 const PortTerminal3D = ({
+  shipmentBatch = [],
   shipment = {},
   initialHealth = 100,
   weatherState = 'NOMINAL',
+  stowageSlots = [],
   stowageSlot = 'BAY 04 • ROW 02 • TIER 82',
   onComplete,
   onExit
 }) => {
   const mountRef = useRef(null);
 
-  const cargoName = shipment.cargo || 'Cavendish Bananas';
-  const weightKg = Number(shipment.weightKg) || 15000;
-  const destination = shipment.destination || 'Singapore';
-  const category = shipment.category || 'Perishable (Food)';
-  const shipId = shipment.id || 'TRK-49';
+  const normalizedBatch =
+    Array.isArray(shipmentBatch) && shipmentBatch.length > 0
+      ? shipmentBatch
+      : [shipment];
+  const totalLifts = normalizedBatch.length;
 
-  const catLower = category.toLowerCase();
-  const isElectronics = catLower.includes('electronic');
-  const isRawMaterials = catLower.includes('raw');
-  const isPerishable =
-    !isElectronics &&
-    !isRawMaterials &&
-    (catLower.includes('perishable') ||
-      cargoName.toLowerCase().includes('banana') ||
-      cargoName.toLowerCase().includes('food'));
+  const defaultSlotList = [
+    'BAY 04 • ROW 02 • TIER 82',
+    'BAY 02 • ROW 02 • TIER 80',
+    'BAY 06 • ROW 02 • TIER 84'
+  ];
 
-  const teuCount = Math.max(
-    1,
-    Number(shipment.teu_count) || Number(shipment.teuCount) || Math.ceil(weightKg / 25000)
-  );
-  const payloadPerTeu = Math.round(weightKg / teuCount);
-  const tareWeightPerTeu = isPerishable ? 3080 : 2250;
-  const verifiedGrossMass = payloadPerTeu + tareWeightPerTeu;
+  const liftSpecs = normalizedBatch.map((item, idx) => {
+    const slot =
+      (Array.isArray(stowageSlots) && stowageSlots[idx]) ||
+      (idx === 0 ? stowageSlot : defaultSlotList[idx] || `BAY 0${4 + idx * 2} • ROW 02 • TIER 82`);
+    const palette = resolveContainerPalette(item.category, item.cargo);
+    return {
+      shipId: item.id || `TRK-${49 + idx}`,
+      cargoName: item.cargo || 'Cavendish Bananas',
+      weightKg: Number(item.weightKg) || 15000,
+      destination: item.destination || 'Singapore',
+      category: item.category || 'Perishable (Food)',
+      teuCount: Math.max(
+        1,
+        Number(item.teu_count) || Number(item.teuCount) || Math.ceil((Number(item.weightKg) || 15000) / 25000)
+      ),
+      slot,
+      bayX: resolveBayLocalX(slot, idx),
+      ...palette
+    };
+  });
+
+  const firstLift = liftSpecs[0];
+  const destination = firstLift.destination;
+  const isPerishable = firstLift.isPerishable;
 
   const [cameraMode, setCameraMode] = useState(1);
   const cameraModeRef = useRef(1);
@@ -51,7 +93,22 @@ const PortTerminal3D = ({
 
   const hasTriggeredCompleteRef = useRef(false);
 
+  const [isOperationStarted, setIsOperationStarted] = useState(false);
+  const isOperationStartedRef = useRef(false);
+
   const [hud, setHud] = useState({
+    activeLiftNum: 1,
+    totalLifts,
+    heapIndex: 0,
+    activeShipId: firstLift.shipId,
+    activeCargoName: firstLift.cargoName,
+    activeWeightKg: firstLift.weightKg,
+    activeTeuCount: firstLift.teuCount,
+    activeVgmKg:
+      (Math.round(firstLift.weightKg / firstLift.teuCount) +
+        (firstLift.isPerishable ? 3080 : 2250)) *
+      firstLift.teuCount,
+    activeSlot: firstLift.slot,
     phaseCode: 'PHASE A',
     phaseTitle: 'YARD APRON TRANSFER • REACH STACKER HOIST',
     progressPct: 0,
@@ -60,7 +117,7 @@ const PortTerminal3D = ({
     twistlockState: 'UNLOCKED (APPROACH)',
     trolleyOffsetM: '0.0',
     hoistHeightM: '16.5',
-    reeferStatus: isPerishable ? 'AUX BUS INTERFACE READY (-4.2°C)' : 'AMBIENT DRY (N/A)',
+    reeferStatus: firstLift.isPerishable ? 'AUX BUS INTERFACE READY (-4.2°C)' : 'AMBIENT DRY (N/A)',
     isComplete: false,
     isDeparting: false,
     autoHandoverSec: 5
@@ -85,6 +142,11 @@ const PortTerminal3D = ({
   const switchCamera = (id) => {
     cameraModeRef.current = id;
     setCameraMode(id);
+  };
+
+  const handleStartOperation = () => {
+    setIsOperationStarted(true);
+    isOperationStartedRef.current = true;
   };
 
   const handleLaunchSeaTransit = () => {
@@ -276,9 +338,9 @@ const PortTerminal3D = ({
     sternWakeMesh.position.set(76, 0.15, 0);
     shipGroup.add(sternWakeMesh);
 
-    // Pre-Loaded Deck Containers on MV Wharf-Alpha (Leaving Bay 04 at X = 0, Z = -22 open)
+    // Pre-Loaded Outer Deck Containers on MV Wharf-Alpha (Leaving Bay 02 [-12], Bay 04 [0], and Bay 06 [+12] open for batch lifts)
     const isoColors = [0x0284c7, 0xd97706, 0x059669, 0x991b1b, 0x4f46e5];
-    [-28, -14, 14, 28].forEach((bx, bIdx) => {
+    [-28, 28].forEach((bx, bIdx) => {
       [-6.5, 0, 6.5].forEach((rz, rIdx) => {
         for (let tier = 0; tier < 2; tier++) {
           const cMat = new THREE.MeshLambertMaterial({
@@ -291,21 +353,22 @@ const PortTerminal3D = ({
       });
     });
 
-    // Base Tier under Target Bay 04 (X = 0, Z = 0 local => Z = -22 world)
-    const bay04Base = new THREE.Mesh(
-      new THREE.BoxGeometry(11.5, 3.2, 3.2),
-      new THREE.MeshLambertMaterial({ color: 0x0284c7 })
-    );
-    bay04Base.position.set(0, 10.1, 0);
-    shipGroup.add(bay04Base);
+    // Base Tier under Target Bays (Bay 02 = -12, Bay 04 = 0, Bay 06 = +12)
+    [-12, 0, 12].forEach((bayX) => {
+      const bayBase = new THREE.Mesh(
+        new THREE.BoxGeometry(11.5, 3.2, 3.2),
+        new THREE.MeshLambertMaterial({ color: 0x0284c7 })
+      );
+      bayBase.position.set(bayX, 10.1, 0);
+      shipGroup.add(bayBase);
+    });
 
-    // Target Bay 04 • Row 02 • Tier 82 Highlight Wireframe Slot
+    // Target Bay Highlight Wireframe Slot (Tracks active lift bay X dynamically)
     const targetSlotWire = new THREE.Mesh(
       new THREE.BoxGeometry(11.8, 3.35, 3.35),
       new THREE.MeshBasicMaterial({ color: 0x2ecc71, wireframe: true })
     );
-    // World Y = -1.5 + 13.35 = 11.85, World Z = -22
-    targetSlotWire.position.set(0, 13.35, 0);
+    targetSlotWire.position.set(firstLift.bayX, 13.35, 0);
     shipGroup.add(targetSlotWire);
 
     // =========================================================================
@@ -486,7 +549,7 @@ const PortTerminal3D = ({
       : 0xfacc15;
 
     const activeContainerMat = new THREE.MeshLambertMaterial({
-      color: containerPrimaryHex
+      color: firstLift.primaryHex
     });
     const activeContainerMesh = new THREE.Mesh(
       new THREE.BoxGeometry(11.5, 3.2, 3.2),
@@ -494,9 +557,12 @@ const PortTerminal3D = ({
     );
     targetContainerGroup.add(activeContainerMesh);
 
+    const activeStripeMat = new THREE.MeshBasicMaterial({
+      color: firstLift.stripeHex
+    });
     const accentStripe = new THREE.Mesh(
       new THREE.BoxGeometry(11.55, 0.45, 3.26),
-      new THREE.MeshBasicMaterial({ color: containerStripeHex })
+      activeStripeMat
     );
     accentStripe.position.set(0, 0.9, 0);
     targetContainerGroup.add(accentStripe);
@@ -554,8 +620,15 @@ const PortTerminal3D = ({
     window.addEventListener('resize', onResize);
 
     // =========================================================================
-    // 8. 60FPS 4-PHASE LOADING & AUTOMATED HARBOR DEPARTURE LOOP (0.0s – 16.0s)
+    // 8. 60FPS MULTI-LIFT CRANE LOOP (11.0s PER LIFT + 5.0s PHASE D DEPARTURE)
     // =========================================================================
+    const LIFT_CYCLE_SEC = 11.0;
+    const DEPARTURE_DURATION_SEC = 5.0;
+    const loadingEndSec = totalLifts * LIFT_CYCLE_SEC;
+    const totalTimelineSec = loadingEndSec + DEPARTURE_DURATION_SEC;
+
+    const spawnedStowageClones = new Set();
+
     const clock = new THREE.Clock();
     let animId;
     let elapsed = 0;
@@ -569,136 +642,181 @@ const PortTerminal3D = ({
     const animate = () => {
       animId = requestAnimationFrame(animate);
       const dt = Math.min(clock.getDelta(), 0.05);
-      elapsed = Math.min(16.2, elapsed + dt);
+      
+      if (isOperationStartedRef.current) {
+        elapsed = Math.min(totalTimelineSec + 0.2, elapsed + dt);
+      }
 
       // Subtle vessel buoyancy heave in the berth
       shipGroup.position.y = -1.5 + Math.sin(elapsed * 1.6) * 0.12;
       shipGroup.rotation.z = Math.sin(elapsed * 1.1) * 0.004;
 
+      const isDepartingPhase = elapsed >= loadingEndSec;
+      const currentLiftIndex = Math.min(
+        totalLifts - 1,
+        Math.floor(elapsed / LIFT_CYCLE_SEC)
+      );
+      const cycleElapsed = isDepartingPhase ? LIFT_CYCLE_SEC : elapsed % LIFT_CYCLE_SEC;
+      const currentLift = liftSpecs[currentLiftIndex];
+
+      // Update active container color & target slot guide for the current lift cycle
+      activeContainerMat.color.setHex(currentLift.primaryHex);
+      activeStripeMat.color.setHex(currentLift.stripeHex);
+      targetSlotWire.position.set(currentLift.bayX, 13.35, 0);
+
       let containerX = 0;
       let containerY = 3.2;
       let containerZ = 32;
 
+      let craneBridgeX = 0;
       let trolleyZ = 15;
       let spreaderY = 18.0;
 
       let phaseCode = 'PHASE A';
-      let phaseTitle = 'YARD APRON TRANSFER • REACH STACKER HOIST';
+      let phaseTitle = `LIFT ${currentLiftIndex + 1}/${totalLifts} • YARD APRON TRANSFER`;
       let craneStatus = 'SPREADER POSITIONING';
       let twistlockState = 'UNLOCKED (APPROACH)';
 
-      const countdownSec = Math.max(0, Math.ceil(16.0 - elapsed));
+      const countdownSec = Math.max(0, Math.ceil(totalTimelineSec - elapsed));
 
-      // -----------------------------------------------------------------------
-      // PHASE A (0.0s – 4.0s): Reach Stacker transfers container from Z=32 to Z=15 under STS Gantry
-      // -----------------------------------------------------------------------
-      if (elapsed <= 4.0) {
-        const pA = smoothstep(0.3, 3.6, elapsed);
-        const liftArc = Math.sin(pA * Math.PI) * 1.8;
+      if (!isDepartingPhase) {
+        targetContainerGroup.visible = true;
+        targetSlotWire.visible = true;
 
-        containerZ = THREE.MathUtils.lerp(32, 15, pA);
-        containerY = THREE.MathUtils.lerp(3.2, 1.65, pA) + liftArc;
+        // ---------------------------------------------------------------------
+        // PHASE A (0.0s – 4.0s of cycle): Reach Stacker transfers container Z=32 -> Z=15
+        // ---------------------------------------------------------------------
+        if (cycleElapsed <= 4.0) {
+          const pA = smoothstep(0.3, 3.6, cycleElapsed);
+          const liftArc = Math.sin(pA * Math.PI) * 1.8;
 
-        // Reach stacker drives forward with the container and backs clear at 3.6s
-        const stackerRetreat = elapsed > 3.5 ? smoothstep(3.5, 4.0, elapsed) * 6 : 0;
-        stackerGroup.position.z = containerZ + 7.2 + stackerRetreat;
+          containerX = 0;
+          containerZ = THREE.MathUtils.lerp(32, 15, pA);
+          containerY = THREE.MathUtils.lerp(3.2, 1.65, pA) + liftArc;
 
-        // STS Spreader lowers from Y=18 down to Y=3.75 above Z=15
-        trolleyZ = 15;
-        spreaderY = THREE.MathUtils.lerp(18.0, 3.75, smoothstep(1.2, 3.9, elapsed));
-        twistlockMat.color.setHex(0xfacc15);
-      }
-      // -----------------------------------------------------------------------
-      // PHASE B (4.0s – 8.5s): STS Gantry Crane Hoist (+Y), Trolley Traverse (-Z), Lower to Bay 04
-      // -----------------------------------------------------------------------
-      else if (elapsed <= 8.5) {
-        phaseCode = 'PHASE B';
-        phaseTitle = 'STS GANTRY HOIST & TROLLEY TRANSLATION TO BAY 04';
-        craneStatus = 'HOIST ACTIVE / SPREADER LOCKED';
-        twistlockState = 'LOCKED (SOLAS VGM VERIFIED)';
-        twistlockMat.color.setHex(0x2ecc71);
+          const stackerRetreat = cycleElapsed > 3.5 ? smoothstep(3.5, 4.0, cycleElapsed) * 6 : 0;
+          stackerGroup.position.z = containerZ + 7.2 + stackerRetreat;
 
-        // Keep reach stacker parked safely clear
-        stackerGroup.position.z = 29;
-
-        if (elapsed <= 5.4) {
-          // Sub-step B1 (4.0s – 5.4s): Vertical hoist from Y=1.65 to Y=21.5 at Z=15
-          const pHoist = smoothstep(4.0, 5.4, elapsed);
+          craneBridgeX = THREE.MathUtils.lerp(craneGroup.position.x, 0, 4.0 * dt);
           trolleyZ = 15;
-          containerZ = 15;
-          containerY = THREE.MathUtils.lerp(1.65, 21.5, pHoist);
-          spreaderY = containerY + 2.05;
-        } else if (elapsed <= 7.2) {
-          // Sub-step B2 (5.4s – 7.2s): Horizontal trolley translation from Z=15 to Z=-22 over vessel
-          const pTrav = smoothstep(5.4, 7.2, elapsed);
-          trolleyZ = THREE.MathUtils.lerp(15, -22, pTrav);
-          containerZ = trolleyZ;
-          containerY = 21.5;
-          spreaderY = containerY + 2.05;
-        } else {
-          // Sub-step B3 (7.2s – 8.5s): Lower container into Bay 04 • Row 02 • Tier 82 (Y=11.85, Z=-22)
-          const pLower = smoothstep(7.2, 8.5, elapsed);
+          spreaderY = THREE.MathUtils.lerp(18.0, 3.75, smoothstep(1.2, 3.9, cycleElapsed));
+          twistlockMat.color.setHex(0xfacc15);
+        }
+        // ---------------------------------------------------------------------
+        // PHASE B (4.0s – 8.5s of cycle): STS Hoist, Traverse to Bay X/Z, Lower into Slot
+        // ---------------------------------------------------------------------
+        else if (cycleElapsed <= 8.5) {
+          phaseCode = 'PHASE B';
+          phaseTitle = `LIFT ${currentLiftIndex + 1}/${totalLifts} • STOWING INTO ${currentLift.slot}`;
+          craneStatus = 'HOIST ACTIVE / SPREADER LOCKED';
+          twistlockState = 'LOCKED (SOLAS VGM VERIFIED)';
+          twistlockMat.color.setHex(0x2ecc71);
+
+          stackerGroup.position.z = 29;
+
+          if (cycleElapsed <= 5.4) {
+            const pHoist = smoothstep(4.0, 5.4, cycleElapsed);
+            craneBridgeX = 0;
+            trolleyZ = 15;
+            containerX = 0;
+            containerZ = 15;
+            containerY = THREE.MathUtils.lerp(1.65, 21.5, pHoist);
+            spreaderY = containerY + 2.05;
+          } else if (cycleElapsed <= 7.2) {
+            const pTrav = smoothstep(5.4, 7.2, cycleElapsed);
+            craneBridgeX = THREE.MathUtils.lerp(0, currentLift.bayX, pTrav);
+            trolleyZ = THREE.MathUtils.lerp(15, -22, pTrav);
+            containerX = craneBridgeX;
+            containerZ = trolleyZ;
+            containerY = 21.5;
+            spreaderY = containerY + 2.05;
+          } else {
+            const pLower = smoothstep(7.2, 8.5, cycleElapsed);
+            craneBridgeX = currentLift.bayX;
+            trolleyZ = -22;
+            containerX = currentLift.bayX;
+            containerZ = -22;
+            containerY = THREE.MathUtils.lerp(21.5, 11.85, pLower);
+            spreaderY = containerY + 2.05;
+          }
+        }
+        // ---------------------------------------------------------------------
+        // PHASE C (8.5s – 11.0s of cycle): Cell Guide Lock, Static Clone Spawn & Spreader Reset
+        // ---------------------------------------------------------------------
+        else {
+          phaseCode = 'PHASE C';
+          phaseTitle = `LIFT ${currentLiftIndex + 1}/${totalLifts} STOWED • ${currentLift.slot}`;
+          craneStatus = 'CELL GUIDES LOCKED • SPREADER RETRACTING';
+          twistlockState = 'RELEASED (STOWAGE CONFIRMED)';
+          twistlockMat.color.setHex(0x38bdf8);
+
+          craneBridgeX = currentLift.bayX;
           trolleyZ = -22;
-          containerZ = -22;
-          containerY = THREE.MathUtils.lerp(21.5, 11.85, pLower);
-          spreaderY = containerY + 2.05;
+          containerX = shipGroup.position.x + currentLift.bayX;
+          containerZ = shipGroup.position.z;
+          containerY = shipGroup.position.y + 13.35;
+
+          const pRetract = smoothstep(8.6, 10.8, cycleElapsed);
+          spreaderY = THREE.MathUtils.lerp(13.9, 25.5, pRetract);
+
+          // At 10.85s, spawn permanent container mesh onto MV Wharf-Alpha at currentLift.bayX
+          if (cycleElapsed >= 10.85 && !spawnedStowageClones.has(currentLiftIndex)) {
+            spawnedStowageClones.add(currentLiftIndex);
+            const stowedClone = new THREE.Group();
+            const cloneBox = new THREE.Mesh(
+              new THREE.BoxGeometry(11.5, 3.2, 3.2),
+              new THREE.MeshLambertMaterial({ color: currentLift.primaryHex })
+            );
+            const cloneStripe = new THREE.Mesh(
+              new THREE.BoxGeometry(11.55, 0.45, 3.26),
+              new THREE.MeshBasicMaterial({ color: currentLift.stripeHex })
+            );
+            cloneStripe.position.set(0, 0.9, 0);
+            stowedClone.add(cloneBox);
+            stowedClone.add(cloneStripe);
+            stowedClone.position.set(currentLift.bayX, 13.35, 0);
+            shipGroup.add(stowedClone);
+          }
         }
       }
       // -----------------------------------------------------------------------
-      // PHASE C (8.5s – 11.0s): Twistlock Release, Cell Guide Lock & Spreader Retraction
-      // -----------------------------------------------------------------------
-      else if (elapsed <= 11.0) {
-        phaseCode = 'PHASE C';
-        phaseTitle = 'STOWAGE COMPLETE • SECURING CELL GUIDES';
-        craneStatus = 'CELL GUIDES LOCKED • SPREADER RETRACTING';
-        twistlockState = 'RELEASED (STOWAGE CONFIRMED)';
-        twistlockMat.color.setHex(0x38bdf8);
-
-        trolleyZ = -22;
-        containerX = shipGroup.position.x;
-        containerZ = shipGroup.position.z;
-        containerY = shipGroup.position.y + 13.35;
-
-        const pRetract = smoothstep(8.6, 10.8, elapsed);
-        spreaderY = THREE.MathUtils.lerp(13.9, 25.5, pRetract);
-      }
-      // -----------------------------------------------------------------------
-      // PHASE D (11.0s – 16.0s): Automated Harbor Departure & Undocking to Open Sea
+      // PHASE D (After all lifts complete): Automated Harbor Departure & Undocking
       // -----------------------------------------------------------------------
       else {
+        const depElapsed = elapsed - loadingEndSec;
         phaseCode = 'PHASE D';
-        phaseTitle = `MOORING RELEASED • UNDERWAY TO OPEN SEA LANE (AUTONOMOUS TRANSIT IN ${countdownSec}s)`;
+        phaseTitle = `ALL ${totalLifts} LIFTS STOWED • MV WHARF-ALPHA UNDERWAY (${countdownSec}s)`;
         craneStatus = 'BOOM PARKED • VESSEL UNDERWAY';
-        twistlockState = 'STOWED ABOARD MV WHARF-ALPHA';
+        twistlockState = `${totalLifts} CONTAINER${totalLifts > 1 ? 'S' : ''} LOCKED ON DECK`;
         twistlockMat.color.setHex(0x2ecc71);
 
-        // Retract trolley back toward quay edge while spreader stays high
-        const pPark = smoothstep(11.0, 14.0, elapsed);
+        // Hide transient active container mesh (static clones are welded onto shipGroup)
+        targetContainerGroup.visible = false;
+        targetSlotWire.visible = false;
+
+        // Park STS Crane gantry & trolley cleanly over the quay
+        craneBridgeX = THREE.MathUtils.lerp(craneGroup.position.x, 0, 3.0 * dt);
+        const pPark = smoothstep(0.0, 3.0, depElapsed);
         trolleyZ = THREE.MathUtils.lerp(-22, -6, pPark);
         spreaderY = 25.5;
 
-        // Smoothly accelerate MV Wharf-Alpha forward (-X bow direction) & ease outward (-Z) into channel
-        const pDepart = smoothstep(11.0, 16.0, elapsed);
+        // Smoothly accelerate MV Wharf-Alpha forward (-X) & outward (-Z) into channel
+        const pDepart = smoothstep(0.0, DEPARTURE_DURATION_SEC, depElapsed);
         shipGroup.position.x = THREE.MathUtils.lerp(0, -68, pDepart);
         shipGroup.position.z = THREE.MathUtils.lerp(-22, -34, pDepart);
         shipGroup.rotation.y = THREE.MathUtils.lerp(0, -0.06, Math.sin(pDepart * Math.PI));
 
-        // Lock target container inside Bay 04 aboard the departing vessel
         containerX = shipGroup.position.x;
         containerY = shipGroup.position.y + 13.35;
         containerZ = shipGroup.position.z;
 
-        // Hide green wireframe guide once vessel departs
-        targetSlotWire.visible = false;
-
-        // Animate growing & pulsing white propeller wake foam at stern
-        wakeMat.opacity = THREE.MathUtils.lerp(0.0, 0.72, Math.min(1, (elapsed - 11.0) / 1.2));
+        // Propeller wake & diesel exhaust plumes
+        wakeMat.opacity = THREE.MathUtils.lerp(0.0, 0.72, Math.min(1, depElapsed / 1.2));
         const wakeScaleX = 1.0 + pDepart * 1.8 + Math.sin(elapsed * 9) * 0.08;
         const wakeScaleZ = 1.0 + Math.cos(elapsed * 7) * 0.08;
         sternWakeMesh.scale.set(wakeScaleX, wakeScaleZ, 1);
 
-        // Elevate & pulse dark diesel exhaust plumes from twin funnels
-        exhaustMat.opacity = THREE.MathUtils.lerp(0.0, 0.42, Math.min(1, (elapsed - 11.0) / 1.0));
+        exhaustMat.opacity = THREE.MathUtils.lerp(0.0, 0.42, Math.min(1, depElapsed / 1.0));
         exhaustPlumes.forEach((ep) => {
           const cycle = ((elapsed * 2.2 + ep.phase) % 3.0) / 3.0;
           ep.mesh.position.y = ep.baseY + cycle * 6.5;
@@ -707,17 +825,17 @@ const PortTerminal3D = ({
           ep.mesh.scale.set(s, 1.0 + cycle * 0.5, s);
         });
 
-        // Zero-click automated handover at 15.8s
-        if (elapsed >= 15.8 && !hasTriggeredCompleteRef.current) {
+        if (elapsed >= totalTimelineSec - 0.15 && !hasTriggeredCompleteRef.current) {
           handleLaunchSeaTransit();
         }
       }
 
-      // Apply computed transforms to Container, Trolley, Spreader & 4 Hoist Cables
+      // Apply computed transforms to Container, Crane Bridge, Trolley, Spreader & Hoist Cables
       targetContainerGroup.position.set(containerX, containerY, containerZ);
       targetContainerGroup.rotation.y = shipGroup.rotation.y;
-      trolleyGroup.position.set(0, 28.2, trolleyZ);
-      spreaderGroup.position.set(0, spreaderY, trolleyZ);
+      craneGroup.position.x = craneBridgeX;
+      trolleyGroup.position.set(craneBridgeX, 28.2, trolleyZ);
+      spreaderGroup.position.set(craneBridgeX, spreaderY, trolleyZ);
 
       const cableTopY = 28.2;
       const cableLen = Math.max(0.5, cableTopY - spreaderY);
@@ -725,15 +843,14 @@ const PortTerminal3D = ({
 
       hoistCables.forEach((hc) => {
         hc.mesh.scale.set(1, cableLen, 1);
-        hc.mesh.position.set(hc.ox, cableMidY, trolleyZ + hc.oz);
+        hc.mesh.position.set(craneBridgeX + hc.ox, cableMidY, trolleyZ + hc.oz);
       });
 
       // =======================================================================
       // 9. 4-MODE CAMERA DIRECTOR + PHASE D DEPARTURE TRACKING CAMERA
       // =======================================================================
       const mode = cameraModeRef.current;
-      if (elapsed > 11.0 && mode === 1 && !orbitRef.current.isRightDown) {
-        // Phase D Cinematic Departure Camera tracking alongside MV Wharf-Alpha
+      if (isDepartingPhase && mode === 1 && !orbitRef.current.isRightDown) {
         const depCamPos = new THREE.Vector3(
           shipGroup.position.x - 42,
           22.0,
@@ -746,7 +863,6 @@ const PortTerminal3D = ({
         );
         camera.lookAt(camLookTarget);
       } else if (mode === 1) {
-        // [1] Quayside Isometric Orbit
         const orb = orbitRef.current;
         const slowAutoYaw = orb.isRightDown ? orb.yaw : orb.yaw + Math.sin(elapsed * 0.25) * 0.14;
         const cx = Math.sin(slowAutoYaw) * Math.cos(orb.pitch) * orb.distance;
@@ -764,17 +880,14 @@ const PortTerminal3D = ({
         );
         camera.lookAt(camLookTarget);
       } else if (mode === 2) {
-        // [2] High-Altitude STS Crane Cabin POV looking straight down at Spreader & Container
-        camera.position.lerp(new THREE.Vector3(4.8, 26.2, trolleyZ + 2.5), 8.0 * dt);
+        camera.position.lerp(new THREE.Vector3(craneBridgeX + 4.8, 26.2, trolleyZ + 2.5), 8.0 * dt);
         camLookTarget.lerp(new THREE.Vector3(containerX, containerY, containerZ), 10.0 * dt);
         camera.lookAt(camLookTarget);
       } else if (mode === 3) {
-        // [3] Ground-Level Yard Reach Stacker Transfer View
         camera.position.lerp(new THREE.Vector3(-24, 7.5, 36), 6.0 * dt);
         camLookTarget.lerp(new THREE.Vector3(containerX, containerY + 1.0, containerZ), 8.0 * dt);
         camera.lookAt(camLookTarget);
       } else {
-        // [4] Vessel Navigation Bridge Wing POV looking forward at Bay 04
         camera.position.lerp(
           new THREE.Vector3(shipGroup.position.x + 37, 23.5, shipGroup.position.z + 8),
           6.0 * dt
@@ -789,25 +902,36 @@ const PortTerminal3D = ({
       hudTimer += dt;
       if (hudTimer >= 0.1) {
         hudTimer = 0;
-        const pct = Math.min(100, Math.round((elapsed / 15.8) * 100));
+        const pct = Math.min(100, Math.round((elapsed / (totalTimelineSec - 0.15)) * 100));
+        const activePayloadPerTeu = Math.round(currentLift.weightKg / currentLift.teuCount);
+        const activeTare = currentLift.isPerishable ? 3080 : 2250;
         setHud({
+          activeLiftNum: currentLiftIndex + 1,
+          totalLifts,
+          heapIndex: currentLiftIndex,
+          activeShipId: currentLift.shipId,
+          activeCargoName: currentLift.cargoName,
+          activeWeightKg: currentLift.weightKg,
+          activeTeuCount: currentLift.teuCount,
+          activeVgmKg: (activePayloadPerTeu + activeTare) * currentLift.teuCount,
+          activeSlot: currentLift.slot,
           phaseCode,
           phaseTitle,
           progressPct: pct,
-          elapsedSec: Math.min(16.0, elapsed).toFixed(1),
+          elapsedSec: Math.min(totalTimelineSec, elapsed).toFixed(1),
           craneStatus,
           twistlockState,
           trolleyOffsetM: Math.abs(trolleyZ - 15).toFixed(1),
           hoistHeightM: spreaderY.toFixed(1),
-          reeferStatus: isPerishable
-            ? elapsed >= 8.5
+          reeferStatus: currentLift.isPerishable
+            ? cycleElapsed >= 8.5 || isDepartingPhase
               ? 'SHIPBOARD AUX GRID COUPLED (-4.2°C)'
               : 'AUX BUS INTERFACE READY (-4.2°C)'
-            : isElectronics
+            : currentLift.isElectronics
             ? 'SEALED DRY CLIMATE (+22.0°C)'
             : 'STANDARD BULK TRIM (VERIFIED)',
-          isComplete: elapsed >= 8.5,
-          isDeparting: elapsed > 11.0,
+          isComplete: isDepartingPhase || cycleElapsed >= 8.5,
+          isDeparting: isDepartingPhase,
           autoHandoverSec: countdownSec
         });
       }
@@ -843,6 +967,87 @@ const PortTerminal3D = ({
       }}
     >
       <div ref={mountRef} style={{ width: '100vw', height: '100vh' }} />
+
+      {/* 🔥 THE STANDBY STATE / RED BOX CONTROL PANEL */}
+      {!isOperationStarted && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: 10030,
+            background: 'rgba(5, 8, 17, 0.75)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center'
+          }}
+        >
+          <div
+            style={{
+              width: 480,
+              background: '#0b1120',
+              border: '1px solid #ef4444',
+              borderRadius: 12,
+              padding: '20px 24px',
+              boxShadow: '0 24px 50px rgba(0, 0, 0, 0.8), 0 0 0 2px rgba(239, 68, 68, 0.25)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 16
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div style={{ width: 12, height: 12, borderRadius: '50%', background: '#ef4444', boxShadow: '0 0 10px #ef4444', animation: 'pulse 1.5s infinite' }} />
+              <h2 style={{ margin: 0, color: '#f8fafc', fontSize: 18, fontFamily: "'Space Mono', monospace", letterSpacing: 0.5 }}>
+                TOS STANDBY: AWAITING AUTHORIZATION
+              </h2>
+            </div>
+            
+            <p style={{ margin: 0, color: '#94a3b8', fontSize: 13, lineHeight: 1.5 }}>
+              Quayside STS Gantry Crane #03 is locked in standby mode. Verify the incoming batch manifest and Min-Heap priority sorting before authorizing multi-lift stowage operations.
+            </p>
+
+            <div style={{ background: '#111827', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 8, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ fontSize: 10, color: '#64748b', fontWeight: 700, fontFamily: "'Space Mono', monospace" }}>
+                INCOMING BATCH MANIFEST (SORTED)
+              </div>
+              {liftSpecs.map((spec, i) => (
+                <div key={spec.shipId} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 8px', background: 'rgba(255,255,255,0.03)', borderRadius: 4, borderLeft: `3px solid #${spec.primaryHex.toString(16).padStart(6, '0')}` }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <span style={{ fontSize: 12, fontWeight: 600, color: '#e2e8f0' }}>{spec.cargoName}</span>
+                    <span style={{ fontSize: 10, color: '#94a3b8', fontFamily: "'Space Mono', monospace" }}>{spec.shipId} ➔ {spec.slot}</span>
+                  </div>
+                  <span style={{ fontSize: 11, fontWeight: 700, color: '#38bdf8', fontFamily: "'Space Mono', monospace" }}>
+                    LIFT #{i + 1}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <button
+              onClick={handleStartOperation}
+              style={{
+                width: '100%',
+                padding: '14px',
+                background: '#ef4444',
+                color: '#ffffff',
+                border: 'none',
+                borderRadius: 8,
+                fontSize: 13,
+                fontWeight: 700,
+                fontFamily: "'Space Mono', monospace",
+                cursor: 'pointer',
+                boxShadow: '0 4px 14px rgba(239, 68, 68, 0.4)',
+                transition: 'all 0.2s',
+                marginTop: 4
+              }}
+              onMouseOver={(e) => e.target.style.background = '#dc2626'}
+              onMouseOut={(e) => e.target.style.background = '#ef4444'}
+            >
+              [ START OPERATION // COMMENCE HOISTING ]
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* TOP CENTER TELEMETRY PILL */}
       <div
@@ -883,11 +1088,11 @@ const PortTerminal3D = ({
             color: hud.isComplete ? '#2ecc71' : '#38bdf8'
           }}
         >
-          {hud.phaseCode}: {hud.phaseTitle}
+          LIFT {hud.activeLiftNum} OF {hud.totalLifts} • POPPED FROM HEAP [{hud.heapIndex}]
         </span>
         <span style={{ color: 'rgba(255,255,255,0.2)' }}>|</span>
         <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 11, color: '#cbd5e1' }}>
-          SLOT: <strong style={{ color: '#facc15' }}>BAY 04-02-82</strong>
+          SLOT: <strong style={{ color: '#facc15' }}>{hud.activeSlot}</strong>
         </span>
         <span style={{ color: 'rgba(255,255,255,0.2)' }}>|</span>
         <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 11, color: '#cbd5e1' }}>
@@ -958,7 +1163,7 @@ const PortTerminal3D = ({
             marginBottom: 3
           }}
         >
-          {cargoName}
+          {hud.activeCargoName}
         </div>
         <div
           style={{
@@ -968,8 +1173,9 @@ const PortTerminal3D = ({
             marginBottom: 12
           }}
         >
-          {shipId} • NET {weightKg.toLocaleString()} KG ({teuCount} TEU) • VGM{' '}
-          {(verifiedGrossMass * teuCount).toLocaleString()} KG • POD:{' '}
+          {hud.activeShipId} (LIFT {hud.activeLiftNum}/{hud.totalLifts}) • NET{' '}
+          {hud.activeWeightKg.toLocaleString()} KG ({hud.activeTeuCount} TEU) • VGM{' '}
+          {hud.activeVgmKg.toLocaleString()} KG • POD:{' '}
           <strong style={{ color: '#2ecc71' }}>{destination.toUpperCase()}</strong>
         </div>
 
@@ -996,7 +1202,7 @@ const PortTerminal3D = ({
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
             <span style={{ color: '#94a3b8' }}>Target Cell Guide</span>
             <strong style={{ fontFamily: "'Space Mono', monospace", color: '#facc15' }}>
-              {stowageSlot}
+              {hud.activeSlot}
             </strong>
           </div>
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>

@@ -1,6 +1,7 @@
 // VesselHelm3D.jsx
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import ManualVesselSim from './ManualVesselSim';
 
 const CAMERA_MODES = [
   { id: 1, key: '1', label: 'CHASE' },
@@ -51,6 +52,7 @@ const VesselHelm3D = ({
   category = 'Perishable (Food)',
   weightKg = 2500,
   teuCount: propTeuCount,
+  batch = [],
   initialHealth = 100,
   onComplete,
   onExit
@@ -99,6 +101,9 @@ const VesselHelm3D = ({
   const [simSpeed, setSimSpeed] = useState(1); // 1x or 2x
   const simSpeedRef = useRef(1);
 
+  const [showManualTraining, setShowManualTraining] = useState(false);
+  const showManualTrainingRef = useRef(false);
+
   const resolvedWeightKg = Number(weightKg) || 2500;
   const teuCount = Math.max(
     1,
@@ -107,9 +112,11 @@ const VesselHelm3D = ({
   const catLower = String(category || '').toLowerCase();
   const isElectronics = catLower.includes('electronic');
   const isRawMaterials = catLower.includes('raw');
+  const isHazardous = catLower.includes('fuel') || catLower.includes('hazardous') || catLower.includes('chemical');
   const isPerishable =
     !isElectronics &&
     !isRawMaterials &&
+    !isHazardous &&
     (catLower.includes('perishable') ||
       cargo.toLowerCase().includes('banana') ||
       cargo.toLowerCase().includes('food'));
@@ -117,6 +124,13 @@ const VesselHelm3D = ({
   const payloadPerTeu = Math.round(resolvedWeightKg / teuCount);
   const tareWeightPerTeu = isPerishable ? 3080 : 2250;
   const verifiedGrossMass = payloadPerTeu + tareWeightPerTeu;
+
+  const normalizedBatch = batch && batch.length > 0 ? batch : [{
+    cargo, category, weightKg, teu_count: propTeuCount
+  }];
+  const totalBatchWeight = normalizedBatch.reduce((sum, item) => sum + (Number(item.weightKg) || 2500), 0);
+  const totalBatchTeus = normalizedBatch.reduce((sum, item) => sum + Math.max(1, Number(item.teu_count) || Math.ceil((Number(item.weightKg) || 2500) / 25000)), 0);
+  const isConsolidated = normalizedBatch.length > 1;
 
   const switchCameraMode = (modeId) => {
     cameraModeRef.current = modeId;
@@ -898,7 +912,7 @@ const VesselHelm3D = ({
         });
 
         // Automatically trigger Port of Discharge Arrival Debrief if countdown reaches zero
-        if (remainingMs <= 0 && !hasCompletedRef.current && onComplete) {
+        if (remainingMs <= 0 && !hasCompletedRef.current && !showManualTrainingRef.current && onComplete) {
           hasCompletedRef.current = true;
           onComplete({
             success: true,
@@ -908,7 +922,9 @@ const VesselHelm3D = ({
         }
       }
 
-      renderer.render(scene, camera);
+      if (!showManualTrainingRef.current) {
+        renderer.render(scene, camera);
+      }
     };
 
     animate();
@@ -940,7 +956,9 @@ const VesselHelm3D = ({
       {/* 3D THREE.JS OPEN-OCEAN VIEWPORT */}
       <div ref={mountRef} style={{ width: '100vw', height: '100vh' }} />
 
-      {/* TOP CENTER BAR: DESTINATION & REAL-TIME VOYAGE ETA */}
+      {!showManualTraining && (
+        <>
+          {/* TOP CENTER BAR: DESTINATION & REAL-TIME VOYAGE ETA */}
       <div
         style={{
           position: 'absolute',
@@ -1060,7 +1078,7 @@ const VesselHelm3D = ({
             letterSpacing: 0.3
           }}
         >
-          {cargo}
+          {isConsolidated ? `CONSOLIDATED BATCH (${normalizedBatch.length} LOTS)` : cargo}
         </div>
         <div
           style={{
@@ -1070,7 +1088,7 @@ const VesselHelm3D = ({
             fontFamily: "'Space Mono', monospace"
           }}
         >
-          NET {resolvedWeightKg.toLocaleString()} KG ({teuCount} TEU • VGM {(verifiedGrossMass * teuCount).toLocaleString()} KG) •{' '}
+          NET {totalBatchWeight.toLocaleString()} KG ({totalBatchTeus} TEU) •{' '}
           <strong
             style={{
               color:
@@ -1104,7 +1122,7 @@ const VesselHelm3D = ({
             }}
           >
             <span style={{ fontSize: 10, color: '#94a3b8', fontWeight: 700, letterSpacing: 0.5 }}>
-              ❄️ COLD CHAIN MONITOR
+              {isPerishable ? "❄️ COLD CHAIN MONITOR" : isHazardous ? "⛽ HAZMAT TANK TELEMETRY" : isElectronics ? "⚡ SECURE CLIMATE VAULT" : "📦 DRY FREIGHT ENVIRONMENT"}
             </span>
             <span
               style={{
@@ -1114,7 +1132,7 @@ const VesselHelm3D = ({
                 fontWeight: 'bold'
               }}
             >
-              [OPTIMAL]
+              {isPerishable ? "[OPTIMAL -4.2°C]" : isHazardous ? "[SEALED VAPOR TRIM]" : isElectronics ? "[STATIC FREE / DRY]" : "[STANDARD BULK TRIM]"}
             </span>
           </div>
           <div
@@ -1127,17 +1145,21 @@ const VesselHelm3D = ({
           >
             <div>
               <div style={{ fontSize: 9, color: '#64748b' }}>
-                {isPerishable ? 'INTERNAL REEFER TEMP' : 'CONTAINER CLIMATE'}
+                {isPerishable ? "INTERNAL REEFER TEMP" : isHazardous ? "TANK MANIFOLD TEMP" : isElectronics ? "CONTAINER CLIMATE" : "CARGO AMBIENT TEMP"}
               </div>
               <div style={{ fontSize: 16, fontWeight: 'bold', color: '#38bdf8' }}>
-                {hud.reeferTemp}°C
+                {hud.reeferTemp > 0 ? `+${hud.reeferTemp}` : hud.reeferTemp}°C
               </div>
             </div>
             <div style={{ textAlign: 'right' }}>
-              <div style={{ fontSize: 9, color: '#64748b' }}>BAY 04 STOWAGE</div>
+              <div style={{ fontSize: 9, color: '#64748b' }}>
+                {isPerishable ? "COMPRESSOR CYCLING" : isHazardous ? "PRESSURE VENTILATION" : isElectronics ? "DESICCANT SEAL" : "HOLD VENTILATION"}
+              </div>
               <div style={{ fontSize: 11, fontWeight: 'bold', color: '#e2e8f0' }}>
                 {isPerishable
                   ? 'SHIPBOARD AUX GRID'
+                  : isHazardous
+                  ? 'VAPOR RECOVERY ACTIVE'
                   : isElectronics
                   ? 'SEALED DRY VAULT'
                   : 'STABILITY TRIM LOCK'}
@@ -1353,6 +1375,50 @@ const VesselHelm3D = ({
             }}
           >
             [✕ RETURN TO COMMAND MAP]
+          </button>
+        </div>
+
+        {/* MANUAL TRAINING OVERRIDE CARD */}
+        <div
+          style={{
+            width: 220,
+            background: 'rgba(11, 17, 32, 0.9)',
+            backdropFilter: 'blur(14px)',
+            border: '1px solid #f59e0b',
+            borderRadius: 12,
+            padding: 10,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            boxShadow: '0 4px 16px rgba(245, 158, 11, 0.2)'
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: 10, color: '#94a3b8', fontWeight: 700, fontFamily: "'Space Mono', monospace" }}>KINEMATICS:</span>
+            <span style={{ fontSize: 11, color: '#38bdf8', fontWeight: 700, fontFamily: "'Space Mono', monospace" }}>AUTOPILOT</span>
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowManualTraining(true);
+              showManualTrainingRef.current = true;
+            }}
+            style={{
+              width: '100%',
+              background: 'rgba(245, 158, 11, 0.15)',
+              color: '#f59e0b',
+              border: '1px solid #f59e0b',
+              borderRadius: 8,
+              padding: '8px',
+              fontFamily: "'Space Mono', monospace",
+              fontSize: 10,
+              fontWeight: 'bold',
+              cursor: 'pointer',
+              transition: 'all 0.2s'
+            }}
+          >
+            🎮 MANUAL HELM TRAINING
           </button>
         </div>
 
@@ -1584,6 +1650,186 @@ const VesselHelm3D = ({
           </div>
         </div>
       </div>
+      </>
+      )}
+
+      {/* ── MODE 2: AUTHENTIC PANORAMIC BRIDGE WHEELHOUSE OVERLAY ── */}
+      {!showManualTraining && cameraMode === 2 && (
+        <div style={{ position: 'absolute', inset: 0, zIndex: 10008, pointerEvents: 'none', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+
+          {/* CEILING VISOR */}
+          <div style={{ width: '100%', height: '6%', background: 'linear-gradient(180deg, #060c16 0%, #0b121e 80%, #131f30 100%)', borderBottom: '2px solid #1e2d42' }} />
+
+          {/* PANORAMIC WINDOW BAND */}
+          <div style={{ flex: 1, display: 'flex', position: 'relative' }}>
+
+            {/* PORT STRUCTURAL COLUMN */}
+            <div style={{ width: '2%', background: 'linear-gradient(90deg, #060c16 0%, #0d1826 60%, #111f30 100%)', borderRight: '1px solid rgba(255,255,255,0.06)' }} />
+
+            {/* PORT WINDOW PANE */}
+            <div style={{ flex: 1, background: 'linear-gradient(135deg, rgba(56, 189, 248, 0.05) 0%, transparent 45%)', border: '1px solid rgba(255, 255, 255, 0.08)', borderTop: 'none', borderBottom: 'none', position: 'relative' }}>
+              <div style={{ position: 'absolute', top: 0, left: '30%', width: 1, height: '100%', background: 'linear-gradient(180deg, transparent 0%, rgba(255,255,255,0.04) 40%, transparent 100%)' }} />
+            </div>
+
+            {/* CENTER-PORT MULLION */}
+            <div style={{ width: 7, background: 'linear-gradient(90deg, #0d1826 0%, #1e293b 50%, #0d1826 100%)', borderLeft: '1px solid rgba(255,255,255,0.07)', borderRight: '1px solid rgba(0,0,0,0.6)' }} />
+
+            {/* CENTER (MAIN) WINDOW PANE */}
+            <div style={{ flex: 2.2, background: 'linear-gradient(135deg, rgba(56, 189, 248, 0.05) 0%, transparent 45%)', border: '1px solid rgba(255, 255, 255, 0.08)', borderTop: 'none', borderBottom: 'none', position: 'relative' }}>
+              <div style={{ position: 'absolute', top: 0, left: '28%', width: 1, height: '100%', background: 'linear-gradient(180deg, transparent 0%, rgba(255,255,255,0.045) 45%, transparent 100%)' }} />
+            </div>
+
+            {/* CENTER-STARBOARD MULLION */}
+            <div style={{ width: 7, background: 'linear-gradient(90deg, #0d1826 0%, #1e293b 50%, #0d1826 100%)', borderLeft: '1px solid rgba(255,255,255,0.07)', borderRight: '1px solid rgba(0,0,0,0.6)' }} />
+
+            {/* STARBOARD WINDOW PANE */}
+            <div style={{ flex: 1, background: 'linear-gradient(135deg, rgba(56, 189, 248, 0.05) 0%, transparent 45%)', border: '1px solid rgba(255, 255, 255, 0.08)', borderTop: 'none', borderBottom: 'none', position: 'relative' }}>
+              <div style={{ position: 'absolute', top: 0, left: '35%', width: 1, height: '100%', background: 'linear-gradient(180deg, transparent 0%, rgba(255,255,255,0.04) 40%, transparent 100%)' }} />
+            </div>
+
+            {/* STARBOARD STRUCTURAL COLUMN */}
+            <div style={{ width: '2%', background: 'linear-gradient(90deg, #111f30 0%, #0d1826 40%, #060c16 100%)', borderLeft: '1px solid rgba(255,255,255,0.06)' }} />
+          </div>
+
+          {/* CONSOLE LEDGE */}
+          <div style={{ width: '100%', height: '28%', background: 'linear-gradient(180deg, #1a2538 0%, #131c2b 100%)', borderTop: '3px solid #2a3d55', display: 'flex', alignItems: 'stretch', position: 'relative' }}>
+
+            {/* ── LEFT WING: ECDIS CHART DISPLAY ── */}
+            <div style={{ width: '26%', height: '100%', background: 'linear-gradient(180deg, #0a1420 0%, #0d1826 100%)', borderRight: '2px solid #2a3d55', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '10px 12px', boxSizing: 'border-box', boxShadow: 'inset 0 0 28px rgba(0,0,0,0.75), 0 0 18px rgba(6,182,212,0.08)' }}>
+              <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8.5, color: '#38bdf8', fontWeight: 700, letterSpacing: 1 }}>ECDIS</span>
+                <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8, color: '#2ecc71' }}>AUTO ✓</span>
+              </div>
+              <div style={{ width: '100%', flex: 1, background: '#042d1f', borderRadius: 4, border: '1px solid rgba(6,182,212,0.25)', backgroundImage: 'linear-gradient(rgba(6,182,212,0.18) 1px, transparent 1px), linear-gradient(90deg, rgba(6,182,212,0.18) 1px, transparent 1px)', backgroundSize: '14px 14px', position: 'relative', overflow: 'hidden' }}>
+                <div style={{ position: 'absolute', top: '55%', left: '48%', width: 7, height: 7, background: '#38bdf8', borderRadius: '50%', boxShadow: '0 0 10px #38bdf8' }} />
+                <div style={{ position: 'absolute', top: '20%', left: '50%', width: 1, height: '35%', background: 'rgba(56,189,248,0.6)', transform: 'translateX(-50%)' }} />
+                <div style={{ position: 'absolute', top: '50%', left: '50%', width: 60, height: 60, borderRadius: '50%', border: '1px dashed rgba(56,189,248,0.2)', transform: 'translate(-50%,-50%)' }} />
+              </div>
+              <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8, color: '#64748b' }}>HDG</span>
+                <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8, color: '#38bdf8', fontWeight: 700 }}>{String(hud.headingDeg).padStart(3,'0')}°</span>
+                <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8, color: '#64748b' }}>SOG</span>
+                <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8, color: '#2ecc71', fontWeight: 700 }}>{hud.speedKnots}kt</span>
+              </div>
+            </div>
+
+            {/* ── CENTER CONSOLE: AUTOPILOT METRICS ── */}
+            <div style={{ position: 'absolute', left: '50%', bottom: 0, transform: 'translateX(-50%)', width: 620, height: '90%', background: 'linear-gradient(180deg, #0d1826 0%, #0a1220 100%)', border: '2px solid #2a3d55', borderBottom: 'none', borderRadius: '14px 14px 0 0', padding: '14px 24px 0', boxSizing: 'border-box', boxShadow: 'inset 0 8px 28px rgba(0,0,0,0.6)', zIndex: 5, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {/* autopilot banner */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, borderBottom: '1px solid rgba(56,189,248,0.1)', paddingBottom: 8 }}>
+                <div style={{ width: 7, height: 7, borderRadius: '50%', background: '#38bdf8', boxShadow: '0 0 8px #38bdf8' }} />
+                <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 9.5, color: '#38bdf8', fontWeight: 700, letterSpacing: 0.5, textAlign: 'center' }}>{hud.autopilotBanner}</span>
+              </div>
+              {/* metric row */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 16, flex: 1 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div style={{ fontSize: 9, color: '#94a3b8', fontWeight: 700, letterSpacing: 0.8 }}>SOG / RPM</div>
+                  <div style={{ fontFamily: "'Space Mono', monospace", fontSize: 15, fontWeight: 'bold', color: '#38bdf8' }}>{hud.speedKnots} KTS</div>
+                  <div style={{ fontFamily: "'Space Mono', monospace", fontSize: 9, color: '#475569' }}>{hud.rpm} RPM • {hud.fuelRateMt} MT/D</div>
+                  <div style={{ width: '100%', height: 5, background: 'rgba(255,255,255,0.08)', borderRadius: 3, overflow: 'hidden' }}><div style={{ width: '86%', height: '100%', background: '#38bdf8' }} /></div>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, borderLeft: '1px solid rgba(255,255,255,0.08)', borderRight: '1px solid rgba(255,255,255,0.08)', padding: '0 16px' }}>
+                  <div style={{ fontSize: 9, color: '#94a3b8', fontWeight: 700, letterSpacing: 0.8 }}>HEADING / RUDDER</div>
+                  <div style={{ fontFamily: "'Space Mono', monospace", fontSize: 14, fontWeight: 'bold', color: '#e2e8f0' }}>HDG {String(hud.headingDeg).padStart(3,'0')}°</div>
+                  <div style={{ fontFamily: "'Space Mono', monospace", fontSize: 9, color: '#2ecc71' }}>MIDSHIPS 0° — AUTO</div>
+                  <div style={{ width: '100%', height: 5, background: 'rgba(255,255,255,0.08)', borderRadius: 3, position: 'relative' }}><div style={{ position: 'absolute', left: '50%', top: 0, bottom: 0, width: 5, background: '#2ecc71', borderRadius: 3, transform: 'translateX(-50%)' }} /></div>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div style={{ fontSize: 9, color: '#94a3b8', fontWeight: 700, letterSpacing: 0.8 }}>HEEL / SWELL</div>
+                  <div style={{ fontFamily: "'Space Mono', monospace", fontSize: 14, fontWeight: 'bold', color: liveWeather === 'CYCLONE IMMINENT' ? '#f1c40f' : '#2ecc71' }}>{hud.rollDeg}° HEEL</div>
+                  <div style={{ fontFamily: "'Space Mono', monospace", fontSize: 9, color: '#38bdf8' }}>SWELL {hud.swellMeters}m</div>
+                  <div style={{ width: '100%', height: 5, background: 'rgba(255,255,255,0.08)', borderRadius: 3, overflow: 'hidden' }}><div style={{ width: `${Math.min(100, (Number(hud.rollDeg) / 18) * 100)}%`, height: '100%', background: liveWeather === 'CYCLONE IMMINENT' ? '#f1c40f' : '#2ecc71', transition: 'width 0.15s ease' }} /></div>
+                </div>
+              </div>
+            </div>
+
+            {/* ── CENTER: AUTOPILOT WHEEL (non-rotating, locked) ── */}
+            <div style={{ position: 'absolute', left: '50%', bottom: -56, transform: 'translateX(-50%)', width: 250, height: 250, zIndex: 10 }}>
+              <svg viewBox="0 0 200 200" style={{ width: '100%', height: '100%', filter: 'drop-shadow(0 18px 18px rgba(0,0,0,0.75))' }}>
+                <circle cx="100" cy="100" r="90" fill="none" stroke="#0d1420" strokeWidth="18" />
+                <circle cx="100" cy="100" r="90" fill="none" stroke="#1e293b" strokeWidth="2" />
+                {[0, 45, 90, 135, 180, 225, 270, 315].map((a, i) => {
+                  const rad = (a * Math.PI) / 180;
+                  return <line key={i} x1={100 + 83 * Math.sin(rad)} y1={100 - 83 * Math.cos(rad)} x2={100 + 90 * Math.sin(rad)} y2={100 - 90 * Math.cos(rad)} stroke="#374151" strokeWidth="5" strokeLinecap="round" />;
+                })}
+                <line x1="100" y1="14" x2="100" y2="186" stroke="#6b7280" strokeWidth="11" strokeLinecap="round" />
+                <line x1="14" y1="100" x2="186" y2="100" stroke="#6b7280" strokeWidth="11" strokeLinecap="round" />
+                <line x1="38" y1="38" x2="162" y2="162" stroke="#6b7280" strokeWidth="11" strokeLinecap="round" />
+                <line x1="38" y1="162" x2="162" y2="38" stroke="#6b7280" strokeWidth="11" strokeLinecap="round" />
+                <circle cx="100" cy="100" r="24" fill="#1e293b" />
+                <circle cx="100" cy="100" r="17" fill="#111827" />
+                {/* AUTO indicator */}
+                <circle cx="100" cy="100" r="9" fill="none" stroke="#2ecc71" strokeWidth="2" />
+                <line x1="100" y1="92" x2="100" y2="108" stroke="#2ecc71" strokeWidth="2" strokeLinecap="round" />
+                <line x1="94" y1="96" x2="106" y2="96" stroke="#2ecc71" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </div>
+
+            {/* ── RIGHT WING: GYRO + BAROMETER ── */}
+            <div style={{ width: '26%', height: '100%', background: 'linear-gradient(180deg, #0a1420 0%, #0d1826 100%)', borderLeft: '2px solid #2a3d55', marginLeft: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, padding: '10px 12px', boxSizing: 'border-box', boxShadow: 'inset 0 0 28px rgba(0,0,0,0.75)' }}>
+              <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8.5, color: '#94a3b8', fontWeight: 700, letterSpacing: 1 }}>GYRO</span>
+                <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8.5, color: '#94a3b8', fontWeight: 700, letterSpacing: 1 }}>BARO</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-around', width: '100%', flex: 1 }}>
+
+                {/* GYRO COMPASS */}
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
+                  <div style={{ width: 76, height: 76, borderRadius: '50%', background: 'radial-gradient(circle, #1e3a5f 0%, #0d1826 100%)', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '3px solid #334155', boxShadow: 'inset 0 4px 12px rgba(0,0,0,0.7), 0 0 12px rgba(14,165,233,0.15)' }}>
+                    <div style={{ width: 60, height: 60, borderRadius: '50%', position: 'relative', transform: `rotate(${hud.headingDeg}deg)`, transition: 'transform 0.1s linear' }}>
+                      <div style={{ position: 'absolute', top: 2, left: '50%', transform: 'translateX(-50%)', width: 0, height: 0, borderLeft: '5px solid transparent', borderRight: '5px solid transparent', borderBottom: '14px solid #ef4444' }} />
+                      <div style={{ position: 'absolute', bottom: 2, left: '50%', transform: 'translateX(-50%)', width: 0, height: 0, borderLeft: '5px solid transparent', borderRight: '5px solid transparent', borderTop: '14px solid #334155' }} />
+                      <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%,-50%)', width: 5, height: 5, background: '#fff', borderRadius: '50%' }} />
+                    </div>
+                  </div>
+                  <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 9, color: '#38bdf8', fontWeight: 700 }}>{String(hud.headingDeg).padStart(3,'0')}°</span>
+                </div>
+
+                {/* BAROMETER */}
+                {(() => {
+                  const baro = getBarometerData(liveWeather);
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+                      {/* dial */}
+                      <div style={{ width: 76, height: 76, borderRadius: '50%', background: 'radial-gradient(circle, #1a2a1a 0%, #0d1826 100%)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', border: `3px solid ${baro.color}44`, boxShadow: `inset 0 4px 12px rgba(0,0,0,0.7), 0 0 12px ${baro.color}22` }}>
+                        <div style={{ fontFamily: "'Space Mono', monospace", fontSize: 10.5, fontWeight: 700, color: baro.color }}>{baro.hpa}</div>
+                        <div style={{ fontFamily: "'Space Mono', monospace", fontSize: 7, color: '#475569', letterSpacing: 0.5 }}>hPa</div>
+                      </div>
+                      <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 9, color: baro.color, fontWeight: 700 }}>{baro.trend}</span>
+                    </div>
+                  );
+                })()}
+
+              </div>
+              {/* cargo temp strip */}
+              <div style={{ width: '100%', textAlign: 'center', fontFamily: "'Space Mono', monospace", fontSize: 8, color: '#38bdf8', fontWeight: 700, letterSpacing: 0.5 }}>
+                {isPerishable ? `❄️ REEFER ${hud.reeferTemp}°C` : isElectronics ? `🔵 VAULT +22.0°C` : `📦 TRIM LOCK`}
+              </div>
+            </div>
+
+          </div>
+        </div>
+      )}
+
+      {/* MANUAL HELM SANDBOX OVERLAY */}
+      {showManualTraining && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 10050 }}>
+          <ManualVesselSim
+            weatherState={liveWeather}
+            cargo={cargo}
+            weightKg={resolvedWeightKg}
+            initialHealth={hud.health}
+            onExit={() => {
+              setShowManualTraining(false);
+              showManualTrainingRef.current = false;
+            }}
+            onComplete={() => {
+              setShowManualTraining(false);
+              showManualTrainingRef.current = false;
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 };

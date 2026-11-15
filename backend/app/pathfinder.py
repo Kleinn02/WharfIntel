@@ -72,7 +72,7 @@ WAYPOINTS = {
 
 # 🟢 GRAPH 1: STANDARD OPERATIONS (Strictly Fast / One-Way)
 GRAPH = {
-    "Panabo North Facility": ["Export Processing Zone"],
+    "Panabo North Facility": ["Road_Curve_2"],
     "Central Cold Storage": ["Road_Curve_2"],
     "Road_Curve_2": ["Export Processing Zone"],
     "Export Processing Zone": ["DAVAO_PORT"],
@@ -114,7 +114,7 @@ GRAPH = {
 
 # 🔴 GRAPH 2: REROUTE FAILOVER OPERATIONS (Bi-Directional Escape Matrix)
 REROUTE_GRAPH = {
-    "Panabo North Facility": ["Export Processing Zone"],
+    "Panabo North Facility": ["Road_Curve_2"],
     "Central Cold Storage": ["Road_Curve_2"],
     "Road_Curve_2": ["Export Processing Zone"],
     "Export Processing Zone": ["DAVAO_PORT"],

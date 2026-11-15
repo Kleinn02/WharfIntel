@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Compass, 
@@ -21,24 +21,24 @@ import AuthPage from './AuthPage';
 import './LandingPage.css';
 
 const LandingPage = () => {
+  const scrollContainerRef = useRef(null);
   const [authMode, setAuthMode] = useState(null);
   const [showBackToTop, setShowBackToTop] = useState(false);
 
   useEffect(() => {
+    const scrollContainer = scrollContainerRef.current;
+    if (!scrollContainer) return;
+
     const handleScroll = () => {
-      if (window.scrollY > 400) {
-        setShowBackToTop(true);
-      } else {
-        setShowBackToTop(false);
-      }
+      setShowBackToTop(scrollContainer.scrollTop > 400);
     };
 
-    window.addEventListener('scroll', handleScroll);
-    return () => window.removeEventListener('scroll', handleScroll);
+    scrollContainer.addEventListener('scroll', handleScroll);
+    return () => scrollContainer.removeEventListener('scroll', handleScroll);
   }, []);
 
   const scrollToTop = () => {
-    window.scrollTo({
+    scrollContainerRef.current?.scrollTo({
       top: 0,
       behavior: 'smooth'
     });
@@ -92,7 +92,7 @@ const LandingPage = () => {
   ];
 
   return (
-    <div className="landing-wrapper dark-theme">
+    <div className="landing-wrapper dark-theme" ref={scrollContainerRef}>
       {/* --- NAVIGATION --- */}
       <nav className="wharf-nav fixed">
         <div className="logo">

@@ -14,12 +14,44 @@ html {
   scroll-behavior: smooth;
 }
 
+html:has(.landing-wrapper.dark-theme),
+body:has(.landing-wrapper.dark-theme) {
+  height: 100%;
+  min-height: 100dvh;
+  overflow: hidden;
+}
+
 .landing-wrapper.dark-theme {
   background: var(--bg-dark);
   color: var(--text-main);
-  min-height: 100vh;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
   font-family: 'Inter', sans-serif;
   overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-color: rgba(130, 160, 255, 0.55) #0b0f19;
+  scrollbar-width: thin;
+  scroll-behavior: smooth;
+}
+
+.landing-wrapper.dark-theme::-webkit-scrollbar {
+  width: 10px;
+}
+
+.landing-wrapper.dark-theme::-webkit-scrollbar-track {
+  background: #0b0f19;
+}
+
+.landing-wrapper.dark-theme::-webkit-scrollbar-thumb {
+  background: rgba(130, 160, 255, 0.45);
+  border: 3px solid #0b0f19;
+  border-radius: 999px;
+}
+
+.landing-wrapper.dark-theme::-webkit-scrollbar-thumb:hover {
+  background: rgba(130, 160, 255, 0.75);
 }
 
 /* --- NAVIGATION --- */

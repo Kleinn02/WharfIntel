@@ -623,6 +623,143 @@
   text-shadow: 0 0 8px rgba(239, 68, 68, 0.5);
 }
 
+.session-confirm-overlay {
+  padding: 18px;
+  background: rgba(5, 10, 20, 0.82);
+}
+
+.session-confirm-modal {
+  width: min(100%, 360px);
+  max-width: 360px !important;
+  padding: 29px 26px 22px !important;
+  border: 1px solid rgba(148, 163, 184, 0.2) !important;
+  border-radius: 14px !important;
+  color: #e7edf7;
+  background: linear-gradient(155deg, #1b2537 0%, #141c2b 100%) !important;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45) !important;
+  text-align: center;
+}
+
+.session-confirm-icon {
+  width: 50px;
+  height: 50px;
+  display: grid;
+  place-items: center;
+  margin: 0 auto 18px;
+  border: 1px solid rgba(244, 114, 132, 0.25);
+  border-radius: 50%;
+  color: #f48b9b;
+  background: rgba(244, 114, 132, 0.08);
+}
+
+.session-confirm-icon svg,
+.session-confirm-action svg {
+  width: 19px;
+  height: 19px;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.session-confirm-modal h3 {
+  margin: 0 0 8px !important;
+  color: #edf2fb !important;
+  font-size: 15px !important;
+  font-weight: 650 !important;
+  line-height: 1.35;
+}
+
+.session-confirm-modal p {
+  max-width: 270px;
+  margin: 0 auto 16px !important;
+  color: #96a8c1 !important;
+  font-size: 10px !important;
+  line-height: 1.6;
+}
+
+.session-confirm-modal p strong {
+  color: #c4d2e7;
+  font-weight: 600;
+}
+
+.session-confirm-badge {
+  min-height: 25px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 19px;
+  padding: 0 10px;
+  border: 1px solid rgba(106, 137, 196, 0.22);
+  border-radius: 20px;
+  color: #8ca2c2;
+  background: rgba(54, 75, 112, 0.2);
+  font: 8px 'Space Mono', Consolas, monospace;
+  letter-spacing: 0.35px;
+}
+
+.session-confirm-badge i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #54d68a;
+  box-shadow: 0 0 7px rgba(84, 214, 138, 0.55);
+}
+
+.session-confirm-actions {
+  display: flex;
+  gap: 9px;
+}
+
+.session-confirm-actions button {
+  min-width: 0;
+  min-height: 36px;
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  font: 10px var(--font-sans);
+  transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.session-confirm-cancel {
+  border: 1px solid rgba(106, 137, 196, 0.32);
+  color: #c0cce0;
+  background: rgba(44, 60, 88, 0.25);
+}
+
+.session-confirm-cancel:hover {
+  border-color: rgba(132, 160, 216, 0.55);
+  background: rgba(57, 76, 110, 0.4);
+}
+
+.session-confirm-action {
+  border: 1px solid rgba(231, 91, 116, 0.62);
+  color: #f394a3;
+  background: rgba(164, 52, 75, 0.15);
+}
+
+.session-confirm-action:hover {
+  border-color: rgba(244, 114, 132, 0.85);
+  color: #ffc0c9;
+  background: rgba(164, 52, 75, 0.28);
+}
+
+.session-confirm-actions button:focus-visible {
+  outline: 2px solid #82a0ff;
+  outline-offset: 2px;
+}
+
+@media (max-width: 420px) {
+  .session-confirm-modal {
+    padding: 26px 18px 20px !important;
+  }
+}
+
 /* ==========================================================================
    TACTICAL C2 ENVIRONMENTAL HUD
    ========================================================================== */

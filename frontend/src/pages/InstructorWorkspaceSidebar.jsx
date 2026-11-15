@@ -1,10 +1,8 @@
 const NAVIGATION = [
-  { id: 'overview', label: 'Dashboard', icon: 'dashboard' },
-  { id: 'courses', label: 'Course management', icon: 'courses' },
-  { id: 'students', label: 'Learners', icon: 'learners' },
-  { id: 'submissions', label: 'Submission review', icon: 'reviews' },
-  { id: 'assessments', label: 'Assessments', icon: 'assessments' },
-  { id: 'schedule', label: 'Training schedule', icon: 'schedule' },
+  { id: 'overview', label: 'Command Overview', icon: 'dashboard' },
+  { id: 'scenario', label: 'Scenario Builder', icon: 'courses' },
+  { id: 'students', label: 'Student Roster', icon: 'learners' },
+  { id: 'records', label: 'Assessment Records', icon: 'assessments' },
 ];
 
 const ICON_PATHS = {
@@ -31,7 +29,7 @@ const InstructorWorkspaceSidebar = ({ activeSection, onNavigate, onLogout, pendi
     </div>
 
     <nav className="instructor-workspace-nav" aria-label="Instructor workspace">
-      <span className="instructor-nav-heading">TEACHING WORKSPACE</span>
+      <span className="instructor-nav-heading">SIMULATION WORKSPACE</span>
       {NAVIGATION.map((item) => (
         <button
           className={`instructor-workspace-nav-item ${activeSection === item.id ? 'is-active' : ''}`}
@@ -42,7 +40,7 @@ const InstructorWorkspaceSidebar = ({ activeSection, onNavigate, onLogout, pendi
         >
           <SidebarIcon name={item.icon} />
           <span>{item.label}</span>
-          {item.id === 'submissions' && pendingCount > 0 && <span className="instructor-nav-count">{pendingCount}</span>}
+          {item.id === 'students' && pendingCount > 0 && <span className="instructor-nav-count">{pendingCount}</span>}
         </button>
       ))}
     </nav>

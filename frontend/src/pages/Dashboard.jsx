@@ -170,12 +170,7 @@ const PieChartIcon = () => (
   </svg>
 );
 
-const LearningIcon = () => (
-  <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z" />
-    <path d="M4 5.5v16M8 7h8M8 11h7" />
-  </svg>
-);
+// (Delete this block entirely)
 
 const LogoutIcon = () => (
   <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -232,8 +227,6 @@ const CARGO_CHIP_LABELS = {
 const Dashboard = () => {
   const navigate = useNavigate(); 
   const location = useLocation();
-  const isLmsRoute = location.pathname === '/lms' || location.pathname === '/lms/instructor';
-  const isInstructorRoute = location.pathname === '/lms/instructor';
   
   // --- MAP CONSTRAINTS ---
   const SEA_BOUNDS = [
@@ -394,7 +387,7 @@ const Dashboard = () => {
   };
 
   return (
-    <div className={`dashboard-wrapper ${isLightMode ? 'light-mode' : 'dark-mode'} ${isInstructorRoute ? 'instructor-lms-layout' : ''} ${isLmsRoute ? 'lms-route-layout' : ''}`}>
+    <div className={`dashboard-wrapper ${isLightMode ? 'light-mode' : 'dark-mode'}`}>
       
       {/* VOYAGE LOG MODAL */}
       {logModalVessel && (
@@ -443,15 +436,37 @@ const Dashboard = () => {
       )}
 
       {showLogout && (
-        <div className="logout-overlay" onClick={() => setShowLogout(false)}>
-          <div className="logout-modal command-center-logout" onClick={e => e.stopPropagation()}>
-            <h3>Disconnect Session?</h3>
-            <p>Are you sure you want to sign out of the Command Center?</p>
-            <div className="modal-actions">
-              <button className="btn-cancel" onClick={() => setShowLogout(false)}>CANCEL</button>
-              <button className="btn-confirm-red" onClick={handleSignOut}>CONFIRM</button>
+        <div className="logout-overlay session-confirm-overlay" onClick={() => setShowLogout(false)}>
+          <section
+            className="logout-modal command-center-logout session-confirm-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="dashboard-signout-title"
+            aria-describedby="dashboard-signout-description"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <span className="session-confirm-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none">
+                <path d="M10 17l5-5-5-5M15 12H3m9-8h6a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-6" />
+              </svg>
+            </span>
+            <h3 id="dashboard-signout-title">Sign out of WharfIntel?</h3>
+            <p id="dashboard-signout-description">
+              You are signed in as <strong>{currentUsername}</strong>. Any unsaved dashboard progress will be lost.
+            </p>
+            <span className="session-confirm-badge"><i /> Active session · Command Center</span>
+            <div className="session-confirm-actions">
+              <button type="button" className="session-confirm-cancel" onClick={() => setShowLogout(false)}>
+                Stay signed in
+              </button>
+              <button type="button" className="session-confirm-action" onClick={handleSignOut}>
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M10 17l5-5-5-5M15 12H3m9-8h6a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-6" />
+                </svg>
+                Sign out
+              </button>
             </div>
-          </div>
+          </section>
         </div>
       )}
 
@@ -486,20 +501,17 @@ const Dashboard = () => {
                   <span style={{ width: '6px', height: '6px', background: '#10b981', borderRadius: '50%', boxShadow: '0 0 6px #10b981' }}></span>
                 </span>
               </button>
-              <button className={!isLmsRoute && activeMenu === 'live_map' ? 'active' : ''} onClick={() => { setActiveMenu('live_map'); navigate('/dashboard'); }}>
+              <button className={activeMenu === 'live_map' ? 'active' : ''} onClick={() => { setActiveMenu('live_map'); navigate('/dashboard'); }}>
                 <MapIcon /> <span className="nav-text">Live Map</span>
               </button>
-              <button className={!isLmsRoute && activeMenu === 'traffic' ? 'active' : ''} onClick={() => { setActiveMenu('traffic'); navigate('/dashboard'); }}>
+              <button className={activeMenu === 'traffic' ? 'active' : ''} onClick={() => { setActiveMenu('traffic'); navigate('/dashboard'); }}>
                 <ShipIcon /> <span className="nav-text">Vessel Traffic</span>
               </button>
-              <button className={!isLmsRoute && activeMenu === 'analytics' ? 'active' : ''} onClick={() => { setActiveMenu('analytics'); navigate('/dashboard'); }}>
+              <button className={activeMenu === 'analytics' ? 'active' : ''} onClick={() => { setActiveMenu('analytics'); navigate('/dashboard'); }}>
                 <PieChartIcon /> <span className="nav-text">Analytics</span>
               </button>
-              <button className={!isLmsRoute && activeMenu === 'routing' ? 'active' : ''} onClick={() => { setActiveMenu('routing'); navigate('/dashboard'); }}>
+              <button className={activeMenu === 'routing' ? 'active' : ''} onClick={() => { setActiveMenu('routing'); navigate('/dashboard'); }}>
                 <Compass size={20} className="nav-icon" /> <span className="nav-text">Route Planner</span>
-              </button>
-              <button className={`lms-nav-btn ${isLmsRoute ? 'active' : ''}`} type="button" onClick={() => window.open(new URL('/lms', window.location.origin).href, '_blank', 'noopener,noreferrer')} aria-label="Open learning management system in a new tab" title="Open LMS in a new tab">
-                <LearningIcon /> <span className="nav-text">LMS</span>
               </button>
             </nav>
           </div>
@@ -517,7 +529,7 @@ const Dashboard = () => {
         </div>
       </aside>
       
-      <main className={`map-view ${isSidebarOpen ? 'sidebar-expanded' : ''} ${isLmsRoute ? 'dashboard-lms-route' : ''}`}>
+      <main className={`map-view ${isSidebarOpen ? 'sidebar-expanded' : ''}`}>
         <div className="radar-grid-overlay"></div>
         <LiveWeatherWidget />
         
@@ -540,7 +552,7 @@ const Dashboard = () => {
             attribution='Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ' 
           />
           
-          <CustomMapControls isLightMode={isLightMode} setIsLightMode={setIsLightMode} />
+          <CustomMapControls isLightMode="{isLightMode}" setIsLightMode="{setIsLightMode}"/>
           <FlyToVessel focusedVessel={focusedVessel} />
 
           <MarkerClusterGroup chunkedLoading maxClusterRadius={40} showCoverageOnHover={false}>
@@ -671,7 +683,7 @@ const Dashboard = () => {
         </div>
 
         {/* OPTION B: UNIFIED RIGHT WORKBENCH WITH SEGMENTED TAB HEADER */}
-        {!isLmsRoute && activeMenu !== 'live_map' && (
+        {activeMenu !== 'live_map' && (
           <div className="floating-panel unified-workbench">
 
             {/* TAB 1: ACTIVE TRAFFIC */}
@@ -904,12 +916,6 @@ const Dashboard = () => {
         )}
 
         <div className="radar-grid-overlay"></div>
-
-        {isLmsRoute && (
-          <div className="dashboard-route-content">
-            <Outlet />
-          </div>
-        )}
       </main>
     </div>
   );

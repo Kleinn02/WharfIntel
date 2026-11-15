@@ -1,16 +1,16 @@
 // src/pages/WeatherHUD.jsx
 import React, { useState, useEffect, useRef } from 'react';
+import { X, Clock } from 'lucide-react';
 import './Simulation.css';
 
-const WeatherHUD = ({ onWeatherUpdate, syncTrigger }) => {
+const WeatherHUD = ({ onWeatherUpdate, onTimeUpdate, syncTrigger, isOpen, onOpen, onClose }) => {
   const [weatherData, setWeatherData] = useState(null);
-  const [isModalOpen, setIsModalOpen] = useState(false);
   const [timeUntilShift, setTimeUntilShift] = useState("0:00");
   
-  // 🔥 Holds the absolute timestamp of when the weather will change
+  // Holds the absolute timestamp of when the weather will change
   const nextShiftTimeRef = useRef(null);
 
-  // 🔥 EVENT DRIVEN: Instantly fetch when Admin triggers a WS update!
+  // EVENT DRIVEN: Instantly fetch when Admin triggers a WS update!
   useEffect(() => {
     fetchWeather();
   }, [syncTrigger]);
@@ -32,7 +32,7 @@ const WeatherHUD = ({ onWeatherUpdate, syncTrigger }) => {
     }
   };
 
-  // 🔥 SERVER-AUTHORITATIVE COUNTDOWN CLOCK
+  // SERVER-AUTHORITATIVE COUNTDOWN CLOCK
   useEffect(() => {
     const updateTimer = () => {
       if (!nextShiftTimeRef.current) return;
@@ -43,6 +43,7 @@ const WeatherHUD = ({ onWeatherUpdate, syncTrigger }) => {
       // If timer hits zero, auto-fetch to get the next state
       if (diff <= 0) {
         setTimeUntilShift("0:00");
+        if (onTimeUpdate) onTimeUpdate("0:00");
         fetchWeather();
         return;
       }
@@ -52,38 +53,46 @@ const WeatherHUD = ({ onWeatherUpdate, syncTrigger }) => {
       const m = Math.floor(totalSecondsLeft / 60);
       const s = totalSecondsLeft % 60;
       
-      setTimeUntilShift(`${m}:${s.toString().padStart(2, '0')}`);
+      const newTime = `${m}:${s.toString().padStart(2, '0')}`;
+      setTimeUntilShift(newTime);
+      if (onTimeUpdate) onTimeUpdate(newTime);
     };
 
     const timerId = setInterval(updateTimer, 1000);
     return () => clearInterval(timerId);
-  }, []);
+  }, [onTimeUpdate]);
 
   if (!weatherData) return null;
   const { current, forecast } = weatherData;
 
   return (
     <>
-      <div className="weather-hud-pill" onClick={() => setIsModalOpen(true)}>
+      {/* STREAMLINED MACRO-CLIMATE PILL */}
+      <div className="weather-hud-pill" onClick={onOpen}>
         <span className="radar-ping" style={{ backgroundColor: current.color, boxShadow: `0 0 10px ${current.color}` }}></span>
-        <span style={{ color: current.color, fontWeight: 'bold', minWidth: '70px' }}>{current.state}</span>
-        <span style={{ color: 'var(--text-secondary)' }}>| RISK: {(current.risk_percent * 100).toFixed(0)}%</span>
-        
-        {/* 🔥 The Server-Authoritative Timer */}
-        <div className="weather-timer-box">⏱ {timeUntilShift}</div>
+        <span style={{ color: current.color, fontWeight: 'bold' }}>{current.state}</span>
       </div>
 
-      {/* 🔽 EXPANDS ON CLICK: Centered Tactical Modal */}
-      {isModalOpen && (
-        <div className="modal-overlay" style={{ zIndex: 11000 }} onClick={() => setIsModalOpen(false)}>
+      {/* EXPANDS ON CLICK: Centered Tactical Modal */}
+      {isOpen && (
+        <div className="modal-overlay" style={{ zIndex: 11000 }} onClick={onClose}>
           <div className="weather-modal" onClick={e => e.stopPropagation()}>
             
-            <button className="dossier-close" onClick={() => setIsModalOpen(false)}>✕</button>
+            <button 
+              className="dossier-close" 
+              onClick={onClose}
+              style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer', position: 'absolute', top: '25px', right: '25px', padding: '4px' }}
+            >
+              <X size={18} />
+            </button>
 
             <div className="weather-modal-header" style={{ borderBottomColor: current.color }}>
               <h2 style={{ color: current.color }}>{current.state}</h2>
               <span className="risk-badge" style={{ color: current.color, borderColor: current.color }}>
                 RISK: {(current.risk_percent * 100).toFixed(0)}%
+              </span>
+              <span style={{ marginLeft: 'auto', marginRight: '40px', fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                 <Clock size={14} /> {timeUntilShift}
               </span>
             </div>
 

@@ -37,11 +37,11 @@ const TruckHaul3D = ({
   const simSpeedRef = useRef(1);
   const fastForwardRef = useRef(false);
 
-  // 3D Gate Arrival Sequence State (3.5s automated cutscene)
+  // 3D Gate Arrival Sequence State (Smooth 5.0s Entry Cutscene into Export Processing Zone)
   const [isGateSequence, setIsGateSequence] = useState(false);
   const isGateSequenceRef = useRef(false);
   const gateElapsedRef = useRef(0);
-  
+
   const [showManualTraining, setShowManualTraining] = useState(false);
   const showManualTrainingRef = useRef(false);
 
@@ -52,9 +52,11 @@ const TruckHaul3D = ({
   const catLower = String(category || '').toLowerCase();
   const isElectronics = catLower.includes('electronic');
   const isRawMaterials = catLower.includes('raw');
+  const isHazardous = catLower.includes('fuel') || catLower.includes('hazardous') || catLower.includes('chemical');
   const isPerishable =
     !isElectronics &&
     !isRawMaterials &&
+    !isHazardous &&
     (catLower.includes('perishable') ||
       originHub.toLowerCase().includes('cold') ||
       cargo.toLowerCase().includes('banana') ||
@@ -1225,7 +1227,7 @@ const TruckHaul3D = ({
         );
         if (autoState.speedKmh < 0.25 && desiredSpeed === 0) autoState.speedKmh = 0;
 
-        // Phase 3 (2.6s – 3.8s): Overhead OCR Strobe & Biometric Verification
+        // Phase 3 (2.6s – 3.8s): Overhead OCR Strobe & Biometric Gate Entry Verification
         if (gTime >= 2.6 && gTime <= 3.8) {
           const strobePulse = Math.sin(gTime * 22) > 0.1;
           ocrStrobeLight.intensity = strobePulse ? 5.0 : 0;
@@ -1240,13 +1242,13 @@ const TruckHaul3D = ({
           barrierPivot.rotation.z = easeOpen * (Math.PI / 2);
         }
 
-        // Phase 5 (5.0s): Seamless Handover to PortFlow
+        // Phase 5 (5.0s): Seamless Handover into Export Processing Zone & PortFlow
         if (gTime >= 5.0 && !showManualTrainingRef.current) {
           isGateSequenceRef.current = false;
           if (onComplete) {
             onComplete({
               success: true,
-              finalHealth: 100,
+              finalHealth: Math.round(initialHealth),
               stage: 'PORT_GATE_ARRIVED'
             });
           }
@@ -1550,7 +1552,7 @@ const TruckHaul3D = ({
             ? 'ALIGNING CHASSIS • BRAKING FOR WEIGHBRIDGE STOP-LINE'
             : gateElapsedRef.current < 3.8
             ? 'DICT TERMINAL GATE 02 • WEIGHBRIDGE & OCR SCAN IN PROGRESS...'
-            : 'OCR RFID VERIFIED • BARRIER CLEARED • ACCESS GRANTED'
+            : 'OCR RFID VERIFIED • BARRIER CLEARED • ENTERING EXPORT ZONE'
           : `${zoneInfo.title} • ${navBanner}`;
 
         setHud({
@@ -1749,7 +1751,7 @@ const TruckHaul3D = ({
           </strong>
         </div>
 
-        {/* Cold Chain Monitor Box */}
+        {/* Cargo-Adaptive Environment Monitor Box */}
         <div
           style={{
             background: 'rgba(56, 189, 248, 0.06)',
@@ -1775,7 +1777,13 @@ const TruckHaul3D = ({
                 letterSpacing: 0.5
               }}
             >
-              ❄️ COLD CHAIN MONITOR
+              {isPerishable
+                ? '❄️ COLD CHAIN MONITOR'
+                : isHazardous
+                ? '⛽ HAZMAT TANK TELEMETRY'
+                : isElectronics
+                ? '⚡ SECURE CLIMATE VAULT'
+                : '📦 DRY FREIGHT ENVIRONMENT'}
             </span>
             <span
               style={{
@@ -1785,7 +1793,13 @@ const TruckHaul3D = ({
                 fontWeight: 'bold'
               }}
             >
-              [OPTIMAL]
+              {isPerishable
+                ? '[OPTIMAL -4.2°C]'
+                : isHazardous
+                ? '[SEALED VAPOR TRIM]'
+                : isElectronics
+                ? '[STATIC FREE / DRY]'
+                : '[STANDARD BULK TRIM]'}
             </span>
           </div>
           <div
@@ -1797,13 +1811,29 @@ const TruckHaul3D = ({
             }}
           >
             <div>
-              <div style={{ fontSize: 9, color: '#64748b' }}>INTERNAL REEFER TEMP</div>
+              <div style={{ fontSize: 9, color: '#64748b' }}>
+                {isPerishable
+                  ? 'INTERNAL REEFER TEMP'
+                  : isHazardous
+                  ? 'TANK MANIFOLD TEMP'
+                  : isElectronics
+                  ? 'CONTAINER CLIMATE'
+                  : 'CARGO AMBIENT TEMP'}
+              </div>
               <div style={{ fontSize: 16, fontWeight: 'bold', color: '#38bdf8' }}>
                 {hud.reeferTemp > 0 ? `+${hud.reeferTemp}` : hud.reeferTemp}°C
               </div>
             </div>
             <div style={{ textAlign: 'right' }}>
-              <div style={{ fontSize: 9, color: '#64748b' }}>COMPRESSOR CYCLING</div>
+              <div style={{ fontSize: 9, color: '#64748b' }}>
+                {isPerishable
+                  ? 'COMPRESSOR CYCLING'
+                  : isHazardous
+                  ? 'PRESSURE VENTILATION'
+                  : isElectronics
+                  ? 'DESICCANT SEAL'
+                  : 'HOLD VENTILATION'}
+              </div>
               <div style={{ fontSize: 11, fontWeight: 'bold', color: '#e2e8f0' }}>
                 {hud.compressorStatus}
               </div>
@@ -1963,7 +1993,7 @@ const TruckHaul3D = ({
           }}
         >
           {isGateSequence
-            ? 'PROCESSING GATE-IN VERIFICATION...'
+            ? 'ENTERING EXPORT PROCESSING ZONE...'
             : '[ARRIVE AT PORT GATE ➔ OPEN PORTFLOW]'}
         </button>
       </div>
@@ -1991,7 +2021,7 @@ const TruckHaul3D = ({
                 if (onComplete) {
                   onComplete({
                     success: true,
-                    finalHealth: 100,
+                    finalHealth: Math.round(initialHealth),
                     stage: 'PORT_GATE_ARRIVED'
                   });
                 }
