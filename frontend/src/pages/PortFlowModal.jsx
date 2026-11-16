@@ -6,31 +6,19 @@ import './PortFlowModal.css';
 const TICKETS = [
   {
     id: 1,
-    code: 'TKT-01',
-    subLabel: 'TMS / Gate Ops',
-    title: 'Gate-In & SOLAS VGM'
+    code: 'STAGE-01',
+    subLabel: 'TMS / PCS / BOC Security',
+    title: 'Gate VGM, EDI & X-Ray'
   },
   {
     id: 2,
-    code: 'TKT-02',
-    subLabel: 'PCS / EDI Exchange',
-    title: 'Trade Documentation'
+    code: 'STAGE-02',
+    subLabel: 'WMS Min-Heap Dispatch',
+    title: 'TOS Yard Priority Queue'
   },
   {
     id: 3,
-    code: 'TKT-03',
-    subLabel: 'BOC / Border Security',
-    title: 'X-Ray Portal Scan'
-  },
-  {
-    id: 4,
-    code: 'TKT-04',
-    subLabel: 'WMS Min-Heap Dispatch',
-    title: 'TOS Yard Queue'
-  },
-  {
-    id: 5,
-    code: 'TKT-05',
+    code: 'STAGE-03',
     subLabel: 'PMS / Bay Allocation',
     title: 'Berth & Stowage Plan'
   }
@@ -42,30 +30,55 @@ const TOUR_STEPS = [
     title: 'Header & Manifest Strip',
     position: 'pos-step-1',
     explanation:
-      'Monitors active shipment identity, documentary trade terms (Incoterms 2020), and cargo cold-chain integrity across port gates.'
+      'Monitors active shipment or consolidated destination batch identity, governing Incoterms 2020, and container TEU allocation.'
   },
   {
     step: 2,
-    title: '5-Ticket PCS/TOS Stepper Bar',
+    title: '3-Stage PCS/TOS Stepper Bar',
     position: 'pos-step-2',
     explanation:
-      'Simulates the statutory chain of custody across port terminal systems (TMS Gate Ops → PCS EDI Docs → Customs NII X-Ray → TOS Yard Queue → PMS Berth Stowage).'
+      'Tracks terminal progression across Gate-In & BOC NII X-Ray Pre-Clearance, Binary Min-Heap Priority Queueing, and Berth 02 Vessel Stowage.'
   },
   {
     step: 3,
     title: 'Operational Workspace',
     position: 'pos-step-3',
     explanation:
-      'Where operators inspect live weighbridge sensors, verify statutory trade manifests, run density scans, and audit binary min-heap priority queues.'
+      'Where operators execute the 3D X-Ray gantry scan, inspect individual Binary Min-Heap priority scores vs. FIFO order, and assign Bay-Row-Tier vessel slots.'
   },
   {
     step: 4,
-    title: 'Interlock Sign-Off Action Button',
+    title: 'Terminal Interlock Action Button',
     position: 'pos-step-4',
     explanation:
-      'Digitally signs off on the regulatory interlock (SOLAS Chapter VI, UCP 600, BOC NII) and dispatches the consignment to the next terminal phase.'
+      'Advances the cleared consignment batch into the TOS Yard Queue and dispatches MV Wharf-Alpha to 3D Quayside STS Gantry Crane loading.'
   }
 ];
+
+// Computes exact individual priority score for any consignment (matches app/main.py)
+const computeIndividualCargoScore = (item = {}) => {
+  const cat = String(item.category || '').toLowerCase();
+  const cargo = String(item.cargo || item.cargo_name || '').toLowerCase();
+  const weight = Number(item.weightKg ?? item.weight_kg) || 15000;
+
+  const isHaz = cat.includes('hazardous') || cat.includes('fuel') || cat.includes('chemical');
+  const isElec = cat.includes('electronic');
+  const isRaw = cat.includes('raw');
+  const isPerish =
+    !isHaz &&
+    !isElec &&
+    !isRaw &&
+    (cat.includes('perishable') || cargo.includes('banana') || cargo.includes('pineapple') || cargo.includes('mango'));
+
+  const perishRaw = isPerish ? 95 : isHaz ? 65 : isElec ? 55 : 30;
+  const demurrageRaw = weight >= 15000 ? 90 : 65;
+
+  const perishPts = Number((perishRaw * 0.5).toFixed(1));
+  const demurragePts = Number((demurrageRaw * 0.2).toFixed(1));
+  const baseScore = Number((perishPts + demurragePts).toFixed(1));
+
+  return { perishPts, demurragePts, baseScore };
+};
 
 const resolveHsCode = (cargoName = '', category = '') => {
   const c = cargoName.toLowerCase();
@@ -196,19 +209,47 @@ const PortFlowModal = ({
   const incoterm = primaryShipment.incoterm || 'CIF';
   const shipId = primaryShipment.id || 'TRK-49';
 
-  // Restore cleared tickets across [✕ HOLD AT GATE] re-entry
+  const batchStorageIds = useMemo(() => {
+    const ids = batchList
+      .map((item) => item.id || (item.rawId ? `TRK-${item.rawId}` : null))
+      .filter(Boolean);
+    return ids.length > 0 ? Array.from(new Set(ids)) : [shipId];
+  }, [batchList, shipId]);
+
+  const syncBatchStorage = (stepVal, doneArr) => {
+    batchStorageIds.forEach((idKey) => {
+      if (typeof stepVal === 'number') {
+        localStorage.setItem(`wharf_portflow3_step_${idKey}`, String(stepVal));
+      }
+      if (Array.isArray(doneArr)) {
+        localStorage.setItem(`wharf_portflow3_done_${idKey}`, JSON.stringify(doneArr));
+      }
+    });
+  };
+
+  // Restore cleared stages across [✕ HOLD AT GATE] re-entry for any member in the batch
   const [activeStep, setActiveStep] = useState(() => {
-    const saved = localStorage.getItem(`wharf_portflow_step_${shipId}`);
-    return saved ? Number(saved) : 1;
+    let maxStep = 1;
+    batchStorageIds.forEach((idKey) => {
+      const saved = Number(localStorage.getItem(`wharf_portflow3_step_${idKey}`));
+      if (saved >= 1 && saved <= 3 && saved > maxStep) maxStep = saved;
+    });
+    return maxStep;
   });
 
   const [completedSteps, setCompletedSteps] = useState(() => {
-    try {
-      const saved = localStorage.getItem(`wharf_portflow_done_${shipId}`);
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
+    const merged = new Set();
+    batchStorageIds.forEach((idKey) => {
+      try {
+        const saved = JSON.parse(localStorage.getItem(`wharf_portflow3_done_${idKey}`) || '[]');
+        if (Array.isArray(saved)) {
+          saved.forEach((s) => {
+            if (Number(s) >= 1 && Number(s) <= 3) merged.add(Number(s));
+          });
+        }
+      } catch {}
+    });
+    return Array.from(merged);
   });
 
   const [isProcessing, setIsProcessing] = useState(false);
@@ -233,14 +274,27 @@ const PortFlowModal = ({
   }, [tourStep]);
 
   const catLower = category.toLowerCase();
-  const isElectronics = catLower.includes('electronic');
-  const isRawMaterials = catLower.includes('raw');
+  const isHazardous =
+    catLower.includes('hazardous') ||
+    catLower.includes('fuel') ||
+    catLower.includes('chemical') ||
+    cargoName.toLowerCase().includes('kerosene');
+  const isElectronics = !isHazardous && catLower.includes('electronic');
+  const isRawMaterials = !isHazardous && !isElectronics && catLower.includes('raw');
   const isPerishable =
+    !isHazardous &&
     !isElectronics &&
     !isRawMaterials &&
     (catLower.includes('perishable') ||
       cargoName.toLowerCase().includes('banana') ||
+      cargoName.toLowerCase().includes('pineapple') ||
       cargoName.toLowerCase().includes('food'));
+
+  const requiredYardZone = isHazardous
+    ? 'HAZMAT_BAY'
+    : isPerishable
+    ? 'REEFER_YARD'
+    : 'DRY_CY';
 
   const teuCount = Math.max(
     1,
@@ -251,74 +305,81 @@ const PortFlowModal = ({
   const verifiedGrossMass = payloadPerTeu + tareWeightPerTeu;
   const vgmCompliant = payloadPerTeu <= 25000;
 
-  // Ticket #1 State
-  const [selectedYardZone, setSelectedYardZone] = useState(
-    isPerishable ? 'REEFER_YARD' : 'DRY_CY'
-  );
+  // Stage #1 State: Yard Block Routing & BOC NII X-Ray Portal Scan
+  const [selectedYardZone, setSelectedYardZone] = useState(requiredYardZone);
+  const isYardZoneCompliant = selectedYardZone === requiredYardZone;
+  const yardConflictMessage = useMemo(() => {
+    if (isYardZoneCompliant) return null;
+    if (isHazardous) {
+      return 'IMDG CLASS 3 INTERLOCK: Flammable/hazardous cargo cannot stage near 440V reefer outlets or general dry stacks. Select Hazmat Isolation Bay HZ-01.';
+    }
+    if (isPerishable) {
+      return 'COLD-CHAIN INTERLOCK: Perishable produce requires 440V shore power (-4.2°C). Reassign to Reefer Yard Block R-02.';
+    }
+    return 'WMS EQUIPMENT INTERLOCK: Non-perishable dry/electronic freight cannot occupy scarce 440V reefer slots or IMDG bays. Select Dry Container Yard Block CY-04.';
+  }, [isYardZoneCompliant, isHazardous, isPerishable]);
 
-  // Ticket #2 State
-  const [activeDocTab, setActiveDocTab] = useState('EBL');
-  const [inspectedDocs, setInspectedDocs] = useState({
-    EBL: true,
-    BOC: false,
-    PACKING: false,
-    COO: false
-  });
-
-  // Ticket #3 State (Automatically restored if TKT-03 was already cleared)
   const [xrayProgress, setXrayProgress] = useState(() =>
-    completedSteps.includes(3) ? 100 : 0
+    completedSteps.includes(1) || activeStep > 1 ? 100 : 0
   );
   const [isScanningXray, setIsScanningXray] = useState(false);
   const [xrayCompleted, setXrayCompleted] = useState(() =>
-    completedSteps.includes(3)
+    completedSteps.includes(1) || activeStep > 1
   );
 
-  // Ticket #4 State
-  const [selectedEquipment, setSelectedEquipment] = useState(
+  // Stage #2 State
+  const [selectedEquipment] = useState(
     isPerishable ? 'REEFER_FORKLIFT' : 'REACH_STACKER'
   );
   const [isHeapTreeModalOpen, setIsHeapTreeModalOpen] = useState(false);
 
-  // Ticket #5 Multi-Slot Stowage Plan (Assigned by Min-Heap Batch Rank)
+  // Stage #3 Multi-Slot Stowage Plan (Sorted strictly in Min-Heap Priority Order)
   const batchStowagePlan = useMemo(() => {
-    const slotTemplates = [
-      {
-        slot: 'BAY 04 • ROW 02 • TIER 82',
-        deckZone: 'Reefer Plug / Priority Deck (Root #1)',
-        note: 'Primary amidships priority cell with 440V reefer shore-bus coupling and minimum pitch acceleration.'
-      },
-      {
-        slot: 'BAY 02 • ROW 02 • TIER 80',
-        deckZone: 'Lower Hold / Stability Trim (Rank #2)',
-        note: 'Forward-mid lower hold cell lowering center of gravity (GM +1.85m optimal trim).'
-      },
-      {
-        slot: 'BAY 06 • ROW 02 • TIER 84',
-        deckZone: 'Weather Deck / Aft Tier (Rank #3)',
-        note: 'Aft weather-deck ISO twistlock stack balanced against forward hold mass.'
-      }
-    ];
+    const sortedLots = [...batchList]
+      .map((item, idx) => {
+        const { baseScore } = computeIndividualCargoScore(item);
+        return { item, idx, baseScore };
+      })
+      .sort((a, b) => b.baseScore - a.baseScore);
 
-    return batchList.map((item, idx) => {
-      const tpl = slotTemplates[idx] || {
-        slot: `BAY 0${4 + idx * 2} • ROW 02 • TIER 82`,
-        deckZone: `Deck Bay #${idx + 1}`,
-        note: 'Standard ISO cell guide slot.'
-      };
+    return sortedLots.map(({ item, idx, baseScore }, rankIdx) => {
+      const itemCat = String(item.category || '').toLowerCase();
+      const itemCargo = String(item.cargo || 'Standard Freight');
+      const lotIsHaz =
+        itemCat.includes('hazardous') ||
+        itemCat.includes('fuel') ||
+        itemCargo.toLowerCase().includes('kerosene');
+      const lotIsPerish =
+        !lotIsHaz &&
+        (itemCat.includes('perishable') ||
+          itemCargo.toLowerCase().includes('pineapple') ||
+          itemCargo.toLowerCase().includes('banana'));
+
+      const slot = lotIsPerish
+        ? `BAY 04 • ROW 02 • TIER 8${2 + rankIdx}`
+        : lotIsHaz
+        ? `BAY 08 • ROW 01 • TIER 8${4 + rankIdx}`
+        : `BAY 02 • ROW 02 • TIER 8${0 + rankIdx}`;
+
+      const deckZone = lotIsPerish
+        ? '440V Reefer Plug Deck (Amidships)'
+        : lotIsHaz
+        ? 'Aft Weather Deck • IMDG Class 3 Isolation'
+        : 'Lower Hold • Center-of-Gravity Trim';
+
       return {
         shipId: item.id || `TRK-${item.rawId || idx + 1}`,
-        cargo: item.cargo || 'Standard Freight',
+        cargo: itemCargo,
         category: item.category || 'Raw Materials — Standard',
         weightKg: Number(item.weightKg) || 15000,
-        slot: tpl.slot,
-        deckZone: tpl.deckZone,
-        note: tpl.note
+        score: baseScore.toFixed(1),
+        slot,
+        deckZone
       };
     });
   }, [batchList]);
 
-  // Ticket #5 State
+  // Stage #3 State
   const [selectedStowageSlot, setSelectedStowageSlot] = useState(
     batchStowagePlan[0]?.slot || 'BAY 04 • ROW 02 • TIER 82'
   );
@@ -353,10 +414,23 @@ const PortFlowModal = ({
     }
   };
 
+  const triggerQueueTick = async (overrideMode) => {
+    const modeToUse = overrideMode || dispatchMode;
+    try {
+      await fetch(
+        `http://localhost:8000/api/ticketing/terminal_queue/tick?dispatch_mode=${modeToUse}`,
+        { method: 'POST' }
+      );
+    } catch (e) {
+      console.error('Failed to tick terminal queue:', e);
+    }
+    await fetchLiveQueue(modeToUse);
+  };
+
   const toggleDispatchMode = async () => {
     const nextMode = dispatchMode === 'HEAP' ? 'FIFO' : 'HEAP';
     setDispatchMode(nextMode);
-    await fetchLiveQueue(nextMode);
+    await triggerQueueTick(nextMode);
   };
 
   useEffect(() => {
@@ -382,21 +456,31 @@ const PortFlowModal = ({
     return () => ws.close();
   }, [shipId]);
 
-  // 🔥 TASK A: Robust Batch-Aware Berth Recognition
-  // Evaluates the entire shipmentBatch. If ANY cargo in the batch is actively loading,
-  // the whole consolidated batch clears the holding queue and unlocks TKT-05.
-  const isBerthedLoading = batchList.some(item => 
-    item.status === 'Loading' || 
-    item.id === liveTerminalQueue.active_berth?.ship_id || 
-    `TRK-${item.rawId}` === liveTerminalQueue.active_berth?.ship_id
+  // Batch-Aware Berth Recognition across active_berth.ship_ids and batchList
+  const activeBerthShipIds = liveTerminalQueue.active_berth?.ship_ids || [];
+  const isBerthedLoading = batchList.some(
+    (item) =>
+      item.status === 'Loading' ||
+      item.id === liveTerminalQueue.active_berth?.ship_id ||
+      `TRK-${item.rawId}` === liveTerminalQueue.active_berth?.ship_id ||
+      activeBerthShipIds.includes(item.id) ||
+      activeBerthShipIds.includes(`TRK-${item.rawId}`)
   );
-  
-  // Safely locate the highest-ranking queued entry for this specific batch
-  const queuedEntry = liveTerminalQueue.ranked_queue.find(item => 
-    batchList.some(b => b.id === item.ship_id || `TRK-${b.rawId}` === item.ship_id)
+
+  // Locate the highest-ranking queued entry for this specific batch
+  const queuedEntry = liveTerminalQueue.ranked_queue.find((item) =>
+    batchList.some((b) => b.id === item.ship_id || `TRK-${b.rawId}` === item.ship_id)
   );
-  
+
   const isHoldingInQueue = !isBerthedLoading;
+  const isBerthOccupiedByOtherDest =
+    Boolean(liveTerminalQueue.active_berth) &&
+    !isBerthedLoading &&
+    queuedEntry?.berth_compatible === false;
+  const canCoLoadActiveBerth =
+    Boolean(liveTerminalQueue.active_berth) &&
+    !isBerthedLoading &&
+    queuedEntry?.berth_compatible === true;
 
   const [cutoffRemainingSec, setCutoffRemainingSec] = useState(
     isPerishable ? 120 : 300
@@ -416,14 +500,14 @@ const PortFlowModal = ({
     const timer = setInterval(() => {
       setCutoffRemainingSec((prev) => {
         if (prev <= 1) {
-          fetchLiveQueue();
+          triggerQueueTick(dispatchMode);
           return 0;
         }
         return prev - 1;
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [isHoldingInQueue]);
+  }, [isHoldingInQueue, dispatchMode]);
 
   const handleSkipCutoff = async () => {
     if (isSkippingCutoff) return;
@@ -446,88 +530,93 @@ const PortFlowModal = ({
     .toString()
     .padStart(2, '0')}:${(cutoffRemainingSec % 60).toString().padStart(2, '0')}`;
 
-  // Prevent saved activeStep=5 from bypassing TKT-04 while shipment is still holding in queue
+  // Prevent saved activeStep=3 from bypassing Stage 2 while shipment is still holding in queue
   useEffect(() => {
-    if (activeStep === 5 && isHoldingInQueue) {
-      setActiveStep(4);
-      localStorage.setItem(`wharf_portflow_step_${shipId}`, '4');
+    if (activeStep === 3 && isHoldingInQueue) {
+      setActiveStep(2);
+      syncBatchStorage(2, undefined);
     }
-  }, [activeStep, isHoldingInQueue, shipId]);
+  }, [activeStep, isHoldingInQueue]);
 
   const hsInfo = useMemo(() => resolveHsCode(cargoName, category), [cargoName, category]);
 
-  // Ensure Binary Min-Heap Tree SVG always renders at least the active Root node [0]
+  // Build Binary Min-Heap Tree nodes (uses live heap_array when queued, or full batchList with individual scores after berth promotion)
   const displayHeapNodes = useMemo(() => {
     if (liveTerminalQueue.heap_array && liveTerminalQueue.heap_array.length > 0) {
       return liveTerminalQueue.heap_array;
     }
-    const isHaz =
-      catLower.includes('hazardous') ||
-      catLower.includes('fuel') ||
-      catLower.includes('chemical');
-    const pRaw = isPerishable ? 95 : isHaz ? 65 : isElectronics ? 55 : 30;
-    const dRaw = weightKg >= 15000 ? 90 : 65;
-    const fallbackScore = Number((pRaw * 0.5 + dRaw * 0.2).toFixed(1));
-    return [
-      {
-        heap_index: 0,
-        rank: 1,
-        ship_id: shipId,
-        raw_id: shipment.rawId || 0,
-        cargo_name: cargoName,
-        category,
-        score: queuedEntry?.score ?? fallbackScore,
-        wait_seconds: queuedEntry?.wait_seconds ?? 0
-      }
-    ];
-  }, [
-    liveTerminalQueue.heap_array,
-    catLower,
-    isPerishable,
-    isElectronics,
-    weightKg,
-    shipId,
-    shipment.rawId,
-    cargoName,
-    category,
-    queuedEntry
-  ]);
+    const sortedBatch = [...batchList]
+      .map((b, idx) => {
+        const bId = b.id || `TRK-${b.rawId || idx + 1}`;
+        const { baseScore } = computeIndividualCargoScore(b);
+        return {
+          ship_id: bId,
+          raw_id: b.rawId || idx + 1,
+          cargo_name: b.cargo || cargoName,
+          category: b.category || category,
+          score: bId === shipId && queuedEntry?.score != null ? queuedEntry.score : baseScore,
+          wait_seconds: 0
+        };
+      })
+      .sort((a, b) => b.score - a.score);
 
-  // Ticket #4 Authoritative Weighted Min-Heap Priority Breakdown
-  // Formula: Priority Score = (Perishability * 0.5) + (Wait Time in Minutes * 0.3) + (Demurrage * 0.2)
+    return sortedBatch.map((node, idx) => ({
+      ...node,
+      heap_index: idx,
+      rank: idx + 1
+    }));
+  }, [liveTerminalQueue.heap_array, batchList, shipId, cargoName, category, queuedEntry]);
+
+  // Stage #2 Authoritative Weighted Min-Heap Priority Breakdown (Individual per-cargo scoring)
   const heapMetrics = useMemo(() => {
-    const isHaz = catLower.includes('hazardous') || catLower.includes('fuel') || catLower.includes('chemical');
-    const perishabilityRaw = isPerishable ? 95 : isHaz ? 65 : isElectronics ? 55 : 30;
-    const demurrageRaw = weightKg >= 15000 ? 90 : 65;
-
-    const weightedPerishability = queuedEntry?.breakdown?.perishability_pts ?? Number((perishabilityRaw * 0.5).toFixed(1));
+    const primaryCalc = computeIndividualCargoScore(primaryShipment);
+    const weightedPerishability = queuedEntry?.breakdown?.perishability_pts ?? primaryCalc.perishPts;
     const weightedWaitTime = queuedEntry?.breakdown?.wait_pts ?? 0.0;
-    const weightedDemurrage = queuedEntry?.breakdown?.demurrage_pts ?? Number((demurrageRaw * 0.2).toFixed(1));
+    const weightedDemurrage = queuedEntry?.breakdown?.demurrage_pts ?? primaryCalc.demurragePts;
     const totalScore = queuedEntry?.score ?? Number(
       (weightedPerishability + weightedWaitTime + weightedDemurrage).toFixed(2)
     );
 
     const queueList = liveTerminalQueue.ranked_queue.length > 0
       ? liveTerminalQueue.ranked_queue.map((item) => ({
-          rank: item.rank === 1 ? 'RANK #1 [ROOT]' : `RANK #${item.rank} [NODE ${item.heap_index}]`,
+          rank:
+            dispatchMode === 'FIFO'
+              ? item.rank === 1
+                ? 'FIFO #1 [HEAD]'
+                : `FIFO #${item.rank}`
+              : item.rank === 1
+              ? 'RANK #1 [ROOT]'
+              : `RANK #${item.rank} [NODE ${item.heap_index}]`,
           id: item.ship_id,
           cargo: item.cargo_name,
+          destination: item.destination,
           score: Number(item.score).toFixed(1),
           waitSec: Math.floor(item.wait_seconds || 0),
-          isCurrent: item.ship_id === shipId,
+          isCurrent: batchList.some(
+            (b) => b.id === item.ship_id || `TRK-${b.rawId}` === item.ship_id
+          ),
           isRoot: item.rank === 1
         }))
-      : [
-          {
-            rank: 'BERTH 02 [POPPED ROOT]',
-            id: shipId,
-            cargo: cargoName,
-            score: totalScore.toFixed(1),
-            waitSec: 0,
-            isCurrent: true,
-            isRoot: true
-          }
-        ];
+      : [...batchList]
+          .map((b, idx) => {
+            const bId = b.id || `TRK-${b.rawId || idx + 1}`;
+            const { baseScore } = computeIndividualCargoScore(b);
+            return {
+              id: bId,
+              cargo: b.cargo || cargoName,
+              destination: b.destination || destination,
+              numericScore: baseScore,
+              score: baseScore.toFixed(1),
+              waitSec: 0,
+              isCurrent: true
+            };
+          })
+          .sort((a, b) => b.numericScore - a.numericScore)
+          .map((item, idx) => ({
+            ...item,
+            rank: idx === 0 ? 'BERTH 02 [POPPED ROOT]' : `BERTH 02 [CO-LOAD #${idx + 1}]`,
+            isRoot: idx === 0
+          }));
 
     return {
       weightedPerishability,
@@ -536,27 +625,31 @@ const PortFlowModal = ({
       totalScore,
       queueList
     };
-  }, [catLower, isPerishable, isElectronics, weightKg, shipId, cargoName, queuedEntry, liveTerminalQueue.ranked_queue]);
+  }, [
+    primaryShipment,
+    cargoName,
+    destination,
+    batchList,
+    dispatchMode,
+    queuedEntry,
+    liveTerminalQueue.ranked_queue
+  ]);
 
-  const selectDocumentTab = (docKey) => {
-    setActiveDocTab(docKey);
-    setInspectedDocs((prev) => ({ ...prev, [docKey]: true }));
-  };
-
-  // Step Progression Handlers
+  // Step Progression Handlers (synced across all lots in the active batch)
   const completeStep = (stepNumber, nextStepNumber) => {
     setIsProcessing(true);
     setTimeout(() => {
       setIsProcessing(false);
-      setCompletedSteps((prev) => {
-        const nextDone = prev.includes(stepNumber) ? prev : [...prev, stepNumber];
-        localStorage.setItem(`wharf_portflow_done_${shipId}`, JSON.stringify(nextDone));
-        return nextDone;
-      });
+      const nextDone = completedSteps.includes(stepNumber)
+        ? completedSteps
+        : [...completedSteps, stepNumber];
+      setCompletedSteps(nextDone);
 
       if (nextStepNumber) {
         setActiveStep(nextStepNumber);
-        localStorage.setItem(`wharf_portflow_step_${shipId}`, nextStepNumber.toString());
+        syncBatchStorage(nextStepNumber, nextDone);
+      } else {
+        syncBatchStorage(undefined, nextDone);
       }
     }, 280);
   };
@@ -575,23 +668,20 @@ const PortFlowModal = ({
           clearInterval(timer);
           setIsScanningXray(false);
           setXrayCompleted(true);
-          setCompletedSteps((c) => {
-            const nextDone = c.includes(3) ? c : [...c, 3];
-            localStorage.setItem(`wharf_portflow_done_${shipId}`, JSON.stringify(nextDone));
-            return nextDone;
-          });
           return 100;
         }
-        return prev + 4;
+        return prev + 5;
       });
-    }, 40);
+    }, 35);
     return () => clearInterval(timer);
   }, [isScanningXray]);
 
   const handleFinalApproval = () => {
     if (isHoldingInQueue || !isBerthedLoading) return;
     setIsProcessing(true);
-    setCompletedSteps((prev) => (prev.includes(5) ? prev : [...prev, 5]));
+    const nextDone = completedSteps.includes(3) ? completedSteps : [...completedSteps, 3];
+    setCompletedSteps(nextDone);
+    syncBatchStorage(3, nextDone);
     const assignedSlots = batchStowagePlan.map((entry, idx) =>
       idx === 0 ? selectedStowageSlot : entry.slot
     );
@@ -600,7 +690,7 @@ const PortFlowModal = ({
       if (onComplete) {
         onComplete({
           success: true,
-          finalHealth: Math.round(initialHealth),
+          finalHealth: 100,
           stage: 'QUAYSIDE_CRANE_LOADING',
           shipmentBatch: batchList,
           stowageSlots: assignedSlots,
@@ -610,86 +700,6 @@ const PortFlowModal = ({
         });
       }
     }, 340);
-  };
-
-  const DOCUMENT_MANIFESTS = {
-    EBL: {
-      refCode: 'DOC-01 // UCP 600 ART. 19/20',
-      title: 'Electronic Bill of Lading (eB/L)',
-      authority: 'WharfIntel Ocean Carrier Line • Cryptographic EDI Hash Verified',
-      rows: [
-        { label: 'B/L Reference Number', value: `WI-DVO-${shipId.replace('TRK-', '')}8820` },
-        { label: 'Consignor / Shipper', value: 'Mindanao Agro-Industrial Exporters Inc.' },
-        { label: 'Consignee', value: `To the Order of ${destination} Port Authority` },
-        { label: 'Governing Incoterm', value: `${incoterm} (Incoterms 2020)` },
-        {
-          label: 'Container & Seal ID',
-          value: `${teuCount}x20' ${isPerishable ? 'Reefer' : 'Dry'} • Seal #PH-${shipId}99`
-        },
-        { label: 'Carrier Notation', value: 'CLEAN ON BOARD — APPARENT GOOD ORDER' }
-      ]
-    },
-    BOC: {
-      refCode: 'DOC-02 // BOC SAD-E2M',
-      title: 'BOC Customs Export Declaration',
-      authority: 'Republic of the Philippines • Bureau of Customs (Port of Davao)',
-      rows: [
-        { label: 'Export Entry Number', value: `E2M-2026-DVO-00${shipId.replace('TRK-', '')}` },
-        { label: 'AHTN / HS Tariff Code', value: hsInfo.code },
-        { label: 'Commodity Classification', value: hsInfo.desc },
-        { label: 'Assessed Export Duty', value: 'PHP 0.00 (Zero-Rated Export)' },
-        { label: 'Selectivity Channel', value: 'GREEN LANE (Authorized Economic Operator)' },
-        { label: 'Customs Disposition', value: 'AUTHORITY TO LOAD (ATL) ISSUED' }
-      ]
-    },
-    PACKING: {
-      refCode: 'DOC-03 // SOLAS VGM CERT',
-      title: 'Commercial Packing List & Weight Certificate',
-      authority: 'Panabo Consolidation Terminal • Calibrated Weighbridge #02',
-      rows: [
-        { label: 'Total Net Cargo Weight', value: `${weightKg.toLocaleString()} kg` },
-        {
-          label: 'Container Tare Weight',
-          value: `${(tareWeightPerTeu * teuCount).toLocaleString()} kg (${teuCount} TEU)`
-        },
-        {
-          label: 'Verified Gross Mass (VGM)',
-          value: `${(verifiedGrossMass * teuCount).toLocaleString()} kg (SOLAS Method 1)`
-        },
-        {
-          label: 'Payload vs. Crane Limit',
-          value: `${payloadPerTeu.toLocaleString()} kg / 25,000 kg Max`
-        },
-        {
-          label: 'Package Count & Type',
-          value: `${Math.round(weightKg / 13.5).toLocaleString()} Export Cartons (Palletized)`
-        },
-        {
-          label: 'Thermal Setpoint',
-          value: isPerishable
-            ? '-4.2°C Continuous Cold Chain'
-            : isElectronics
-            ? '+22.0°C Sealed Dry Climate Control'
-            : 'Ambient Dry Standard Bulk Trim'
-        }
-      ]
-    },
-    COO: {
-      refCode: 'DOC-04 // ASEAN ATIGA FORM D',
-      title: 'Certificate of Origin (ASEAN Form D)',
-      authority: 'Department of Trade & Industry (DTI) • ASEAN Single Window',
-      rows: [
-        { label: 'Country of Origin', value: 'PHILIPPINES (Davao Region XI)' },
-        { label: 'Destination Market', value: destination.toUpperCase() },
-        { label: 'Origin Criterion', value: 'WO (Wholly Obtained within PH)' },
-        { label: 'Preferential Tariff Rate', value: '0.0% Import Duty (ATIGA Concession)' },
-        {
-          label: 'Phytosanitary Certificate',
-          value: isPerishable ? 'BPI-PHYTO-2026 CLEARED' : 'EXEMPT (Non-Biological)'
-        },
-        { label: 'ASW Digital Status', value: 'AUTHENTICATED & TRANSMITTED' }
-      ]
-    }
   };
 
   const activeTourConfig = tourStep > 0 ? TOUR_STEPS[tourStep - 1] : null;
@@ -833,46 +843,46 @@ const PortFlowModal = ({
               </div>
               <div className="pf-strip-divider" />
               <div className="pf-strip-item">
-                <span className="pf-strip-label">INTEGRITY</span>
+                <span className="pf-strip-label">DESTINATION</span>
                 <span className="pf-strip-val pf-mono pf-emerald">
-                  {Math.round(initialHealth)}%
+                  {destination.toUpperCase()}
                 </span>
               </div>
             </div>
           </div>
         </header>
 
-        {/* 5-STAGE OPERATIONAL STEPPER (Locked flex-shrink: 0) */}
+        {/* 3-STAGE OPERATIONAL STEPPER (Locked flex-shrink: 0) */}
         <nav
           className={`pf-stepper ${tourStep === 2 ? 'pf-spotlight-active' : ''}`}
-          aria-label="Clearance Tickets"
+          aria-label="Clearance Stages"
         >
           {TICKETS.map((t) => {
-            const isStep5Locked = t.id === 5 && isHoldingInQueue;
-            const isDone = completedSteps.includes(t.id) && !isStep5Locked;
+            const isStage3Locked = t.id === 3 && isHoldingInQueue;
+            const isDone = completedSteps.includes(t.id) && !isStage3Locked;
             const isCurrent = activeStep === t.id;
             const isUnlocked =
-              (isDone || t.id === 1 || completedSteps.includes(t.id - 1)) && !isStep5Locked;
+              (isDone || t.id === 1 || completedSteps.includes(t.id - 1)) && !isStage3Locked;
 
             return (
               <button
                 key={t.id}
                 type="button"
-                disabled={!isUnlocked || isStep5Locked}
+                disabled={!isUnlocked || isStage3Locked}
                 className={`pf-step-item ${isCurrent ? 'is-active' : ''} ${
                   isDone ? 'is-completed' : ''
-                } ${isStep5Locked ? 'is-locked' : ''}`}
+                } ${isStage3Locked ? 'is-locked' : ''}`}
                 onClick={() => {
-                  if (isUnlocked && !isStep5Locked) {
+                  if (isUnlocked && !isStage3Locked) {
                     setActiveStep(t.id);
-                    localStorage.setItem(`wharf_portflow_step_${shipId}`, t.id.toString());
+                    syncBatchStorage(t.id, undefined);
                   }
                 }}
               >
                 <div className="pf-step-meta">
                   <span className="pf-step-code pf-mono">{t.code}</span>
                   <span className="pf-step-badge pf-mono">
-                    {isStep5Locked ? (
+                    {isStage3Locked ? (
                       'LOCKED'
                     ) : isDone ? (
                       <>
@@ -895,344 +905,28 @@ const PortFlowModal = ({
         {/* WORKSPACE BODY (Zero-Scroll Flex Container) */}
         <main className="pf-workspace">
           {/* =========================================================
-              TICKET #1: GATE-IN APPOINTMENT & SOLAS VGM
+              STAGE #1: GATE-IN VGM, EDI SYNC & BOC X-RAY PRE-CLEARANCE
              ========================================================= */}
           {activeStep === 1 && (
             <section className="pf-stage">
               <div className="pf-stage-bar">
                 <div className="pf-stage-title-group">
                   <span className="pf-stage-kicker pf-mono">
-                    TKT-01 // TMS &amp; GATE OPERATIONS
+                    STAGE-01 // TMS GATE-IN, PCS EDI &amp; BOC NII X-RAY
                   </span>
-                  <h2>Gate-In Appointment &amp; SOLAS VGM Verification</h2>
-                </div>
-                <div className="pf-pill pf-pill-emerald pf-mono">
-                  <ShieldIcon /> VGM VERIFIED (&le; 25,000 KG/TEU)
-                </div>
-              </div>
-
-              <div
-                className={`pf-columns ${
-                  tourStep === 3 ? 'pf-spotlight-active' : ''
-                }`}
-              >
-                {/* Left Card: Optical OCR Gate Table */}
-                <div className="pf-panel">
-                  <div className="pf-panel-header">
-                    <span className="pf-panel-title">
-                      Optical OCR Gate &amp; Weighbridge Telemetry
-                    </span>
-                    <span className="pf-panel-tag pf-mono">LANE #02 INBOUND</span>
-                  </div>
-
-                  <div className="pf-table">
-                    <div className="pf-table-row">
-                      <span className="pf-table-label">Tractor Chassis ID</span>
-                      <span className="pf-table-val pf-mono">{shipId} (8x4 Prime Mover)</span>
-                    </div>
-                    <div className="pf-table-row">
-                      <span className="pf-table-label">Driver E-Pass &amp; RFID Check</span>
-                      <span className="pf-table-val pf-mono pf-emerald">
-                        AUTHENTICATED (BIO-RFID)
-                      </span>
-                    </div>
-                    <div className="pf-table-row">
-                      <span className="pf-table-label">Gate Appointment Status</span>
-                      <span className="pf-table-val pf-mono pf-cyan">
-                        ON-TIME SLOT (0h DEMURRAGE)
-                      </span>
-                    </div>
-                    <div className="pf-table-row">
-                      <span className="pf-table-label">Container Configuration</span>
-                      <span className="pf-table-val pf-mono">
-                        {teuCount} TEU ({isPerishable ? "20' ISO Reefer" : "20' ISO Dry Standard"})
-                      </span>
-                    </div>
-                    <div className="pf-table-row">
-                      <span className="pf-table-label">Net Payload per Container</span>
-                      <span className="pf-table-val pf-mono">
-                        {payloadPerTeu.toLocaleString()} kg / 25,000 kg Limit
-                      </span>
-                    </div>
-                    <div className="pf-table-row">
-                      <span className="pf-table-label">Verified Gross Mass (SOLAS VGM)</span>
-                      <span
-                        className={`pf-table-val pf-mono ${
-                          vgmCompliant ? 'pf-emerald' : 'pf-crimson'
-                        }`}
-                      >
-                        {verifiedGrossMass.toLocaleString()} kg / TEU [COMPLIANT]
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Right Card: Interactive Yard Zone Allocation */}
-                <div className="pf-panel">
-                  <div className="pf-panel-header">
-                    <span className="pf-panel-title">Terminal Yard Zone Allocation</span>
-                    <span className="pf-panel-tag pf-mono">WMS ROUTING</span>
-                  </div>
-                  <p className="pf-panel-description">
-                    Assign the inbound container to the appropriate terminal stacking block based on thermal preservation and vessel cut-off schedule:
-                  </p>
-
-                  <div className="pf-radio-group">
-                    <label
-                      className={`pf-radio-card ${
-                        selectedYardZone === 'REEFER_YARD' ? 'is-selected' : ''
-                      }`}
-                      onClick={() => setSelectedYardZone('REEFER_YARD')}
-                    >
-                      <div className="pf-radio-top">
-                        <div className="pf-radio-title-row">
-                          <span className="pf-radio-indicator" />
-                          <strong>Reefer Yard Block R-02</strong>
-                        </div>
-                        {isPerishable && (
-                          <span className="pf-badge-recommended pf-mono">[RECOMMENDED]</span>
-                        )}
-                      </div>
-                      <p>
-                        Equipped with 440V 3-phase cold-storage shore power hookups and continuous -4.2°C IoT temperature telemetry for perishable exports.
-                      </p>
-                    </label>
-
-                    <label
-                      className={`pf-radio-card ${
-                        selectedYardZone === 'DRY_CY' ? 'is-selected' : ''
-                      }`}
-                      onClick={() => setSelectedYardZone('DRY_CY')}
-                    >
-                      <div className="pf-radio-top">
-                        <div className="pf-radio-title-row">
-                          <span className="pf-radio-indicator" />
-                          <strong>Dry Container Yard Block CY-04</strong>
-                        </div>
-                        {!isPerishable && (
-                          <span className="pf-badge-recommended pf-mono">[RECOMMENDED]</span>
-                        )}
-                      </div>
-                      <p>
-                        Standard ambient intermodal stacking bay serviced by rubber-tired gantry (RTG) cranes for general dry cargo.
-                      </p>
-                    </label>
-
-                    <label
-                      className={`pf-radio-card ${
-                        selectedYardZone === 'QUAYSIDE_APRON' ? 'is-selected' : ''
-                      }`}
-                      onClick={() => setSelectedYardZone('QUAYSIDE_APRON')}
-                    >
-                      <div className="pf-radio-top">
-                        <div className="pf-radio-title-row">
-                          <span className="pf-radio-indicator" />
-                          <strong>Direct Quayside Apron</strong>
-                        </div>
-                      </div>
-                      <p>
-                        Hot-stow express lane bypassing yard dwell time for immediate ship-to-shore (STS) gantry crane loading.
-                      </p>
-                    </label>
-                  </div>
-                </div>
-              </div>
-
-              <footer className="pf-footer">
-                <div className="pf-footer-meta">
-                  <span className="pf-mono">SOLAS REG VI/2:</span> Weighbridge calibration certificate logged to terminal ledger.
-                </div>
-                <button
-                  type="button"
-                  className={`pf-action-btn ${
-                    tourStep === 4 ? 'pf-spotlight-active' : ''
-                  }`}
-                  disabled={isProcessing}
-                  onClick={() => completeStep(1, 2)}
-                >
-                  {isProcessing ? 'LOGGING GATE-IN...' : '[VERIFY GATE-IN & WEIGHBRIDGE →]'}
-                </button>
-              </footer>
-            </section>
-          )}
-
-          {/* =========================================================
-              TICKET #2: TRADE DOCUMENTATION & EDI EXCHANGE
-             ========================================================= */}
-          {activeStep === 2 && (
-            <section className="pf-stage">
-              <div className="pf-stage-bar">
-                <div className="pf-stage-title-group">
-                  <span className="pf-stage-kicker pf-mono">
-                    TKT-02 // PCS &amp; EDI DOCUMENT EXCHANGE
-                  </span>
-                  <h2>Statutory Export Trade Documentation &amp; eB/L Verification</h2>
-                </div>
-                <div className="pf-pill pf-pill-cyan pf-mono">
-                  <FileTextIcon /> {Object.values(inspectedDocs).filter(Boolean).length} OF 4 DOCS REVIEWED
-                </div>
-              </div>
-
-              <div
-                className={`pf-columns ${
-                  tourStep === 3 ? 'pf-spotlight-active' : ''
-                }`}
-              >
-                {/* Left Card: 4 Statutory Documents Sub-Tab Inspector */}
-                <div className="pf-panel">
-                  <div className="pf-subtabs">
-                    <button
-                      type="button"
-                      className={`pf-subtab ${activeDocTab === 'EBL' ? 'is-active' : ''}`}
-                      onClick={() => selectDocumentTab('EBL')}
-                    >
-                      <span>1. Electronic B/L</span>
-                      {inspectedDocs.EBL && <CheckIcon />}
-                    </button>
-                    <button
-                      type="button"
-                      className={`pf-subtab ${activeDocTab === 'BOC' ? 'is-active' : ''}`}
-                      onClick={() => selectDocumentTab('BOC')}
-                    >
-                      <span>2. BOC Export Decl.</span>
-                      {inspectedDocs.BOC && <CheckIcon />}
-                    </button>
-                    <button
-                      type="button"
-                      className={`pf-subtab ${activeDocTab === 'PACKING' ? 'is-active' : ''}`}
-                      onClick={() => selectDocumentTab('PACKING')}
-                    >
-                      <span>3. Packing List</span>
-                      {inspectedDocs.PACKING && <CheckIcon />}
-                    </button>
-                    <button
-                      type="button"
-                      className={`pf-subtab ${activeDocTab === 'COO' ? 'is-active' : ''}`}
-                      onClick={() => selectDocumentTab('COO')}
-                    >
-                      <span>4. ASEAN Form D</span>
-                      {inspectedDocs.COO && <CheckIcon />}
-                    </button>
-                  </div>
-
-                  <div className="pf-manifest-canvas">
-                    <div className="pf-manifest-top">
-                      <div>
-                        <span className="pf-manifest-code pf-mono">
-                          {DOCUMENT_MANIFESTS[activeDocTab].refCode}
-                        </span>
-                        <h3>{DOCUMENT_MANIFESTS[activeDocTab].title}</h3>
-                        <p className="pf-manifest-authority">
-                          {DOCUMENT_MANIFESTS[activeDocTab].authority}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="pf-table">
-                      {DOCUMENT_MANIFESTS[activeDocTab].rows.map((r, idx) => (
-                        <div className="pf-table-row" key={idx}>
-                          <span className="pf-table-label">{r.label}</span>
-                          <span className="pf-table-val pf-mono">{r.value}</span>
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="pf-official-stamp pf-mono">
-                      [BOC EXPORT CLEARANCE GRANTED • SEAL VERIFIED]
-                    </div>
-                  </div>
-                </div>
-
-                {/* Right Card: Pedagogical Legal Functions of the Bill of Lading */}
-                <div className="pf-panel">
-                  <div className="pf-panel-header">
-                    <span className="pf-panel-title">
-                      Three Statutory Functions of the Bill of Lading
-                    </span>
-                    <span className="pf-panel-tag pf-mono">UCP 600 ART. 20</span>
-                  </div>
-                  <p className="pf-panel-description">
-                    In international maritime trade and documentary credit operations, the Ocean Bill of Lading serves three binding legal roles:
-                  </p>
-
-                  <div className="pf-legal-list">
-                    <div className="pf-legal-item">
-                      <span className="pf-legal-index pf-mono">01</span>
-                      <div className="pf-legal-content">
-                        <strong>Official Receipt of Goods</strong>
-                        <p>
-                          Confirms the carrier received <strong>{cargoName} ({weightKg.toLocaleString()} kg)</strong> in apparent good order and condition, issuing a <em>Clean on Board</em> notation required by banks.
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="pf-legal-item">
-                      <span className="pf-legal-index pf-mono">02</span>
-                      <div className="pf-legal-content">
-                        <strong>Evidence of the Contract of Carriage ({incoterm})</strong>
-                        <p>
-                          Establishes the terms of transport, freight obligations, and risk transfer boundary under <strong>Incoterm 2020 {incoterm}</strong> and the Hague-Visby Rules.
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="pf-legal-item">
-                      <span className="pf-legal-index pf-mono">03</span>
-                      <div className="pf-legal-content">
-                        <strong>Negotiable Document of Title</strong>
-                        <p>
-                          Conveys constructive legal possession of the cargo while at sea, allowing transfer of ownership to the consignee in <strong>{destination}</strong>.
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <footer className="pf-footer">
-                <div className="pf-footer-meta">
-                  <span className="pf-mono">UN/EDIFACT:</span> CUSDEC &amp; IFTMIN electronic manifests synchronized with Bureau of Customs.
-                </div>
-                <button
-                  type="button"
-                  className={`pf-action-btn ${
-                    tourStep === 4 ? 'pf-spotlight-active' : ''
-                  }`}
-                  disabled={isProcessing}
-                  onClick={() => {
-                    setInspectedDocs({ EBL: true, BOC: true, PACKING: true, COO: true });
-                    completeStep(2, 3);
-                  }}
-                >
-                  {isProcessing ? 'TRANSMITTING EDI...' : '[VALIDATE EDI & ISSUE BILL OF LADING →]'}
-                </button>
-              </footer>
-            </section>
-          )}
-
-          {/* =========================================================
-              TICKET #3: BORDER SECURITY & X-RAY PORTAL
-             ========================================================= */}
-          {activeStep === 3 && (
-            <section className="pf-stage">
-              <div className="pf-stage-bar">
-                <div className="pf-stage-title-group">
-                  <span className="pf-stage-kicker pf-mono">
-                    TKT-03 // BOC BORDER SECURITY &amp; QUARANTINE
-                  </span>
-                  <h2>Non-Intrusive Container X-Ray Portal Inspection</h2>
+                  <h2>Gate VGM, Customs EDI &amp; Non-Intrusive X-Ray Scan</h2>
                 </div>
                 <div
                   className={`pf-pill pf-mono ${
-                    xrayCompleted ? 'pf-pill-emerald' : 'pf-pill-amber'
+                    xrayCompleted && vgmCompliant ? 'pf-pill-emerald' : 'pf-pill-amber'
                   }`}
                 >
                   <ScanIcon />{' '}
                   {xrayCompleted
-                    ? 'SCAN COMPLETE (100%)'
+                    ? 'GATE & X-RAY CLEARED (100%)'
                     : isScanningXray
                     ? `SCANNING (${xrayProgress}%)`
-                    : 'SCAN REQUIRED'}
+                    : 'X-RAY SCAN REQUIRED'}
                 </div>
               </div>
 
@@ -1241,19 +935,25 @@ const PortFlowModal = ({
                   tourStep === 3 ? 'pf-spotlight-active' : ''
                 }`}
               >
-                {/* Left Card: 2D Container Silhouette & CSS X-Ray Sweep */}
+                {/* Left Card: Unified VGM, EDI & Radiographic X-Ray Bay */}
                 <div className="pf-panel">
                   <div className="pf-panel-header">
-                    <span className="pf-panel-title">High-Energy Radiographic Container Bay</span>
-                    <span className="pf-panel-tag pf-mono">{xrayProgress}% COMPLETE</span>
+                    <span className="pf-panel-title">
+                      BOC Radiographic Bay &amp; SOLAS VGM Readout
+                    </span>
+                    <span className="pf-panel-tag pf-mono">HS {hsInfo.code}</span>
                   </div>
 
                   <div className="pf-xray-bay">
                     {isScanningXray && <div className="pf-xray-sweep-beam" />}
                     <div className="pf-xray-silhouette">
                       <div className="pf-xray-top-meta pf-mono">
-                        <span>ISO {teuCount}x20&apos; {isPerishable ? 'REEFER' : 'DRY'} SILHOUETTE</span>
-                        <span>HS CODE: {hsInfo.code}</span>
+                        <span>
+                          {isConsolidatedBatch
+                            ? `${batchList.length} LOTS • ${totalBatchWeightKg.toLocaleString()} KG`
+                            : `${teuCount}x20' ${isPerishable ? 'REEFER' : 'DRY'} • VGM ${verifiedGrossMass.toLocaleString()} KG`}
+                        </span>
+                        <span>PCS EDI: GREEN LANE</span>
                       </div>
 
                       <div className="pf-xray-cargo-grid">
@@ -1290,94 +990,168 @@ const PortFlowModal = ({
                       onClick={triggerXrayInspection}
                     >
                       {xrayCompleted
-                        ? '[✓ RADIOGRAPHIC SCAN COMPLETED]'
+                        ? '[✓ BOC NII X-RAY & VGM VERIFIED]'
                         : isScanningXray
-                        ? `EXECUTING X-RAY SWEEP (${xrayProgress}%)...`
-                        : '[EXECUTE X-RAY INSPECTION SCAN]'}
+                        ? `EXECUTING 3D X-RAY SWEEP (${xrayProgress}%)...`
+                        : '[EXECUTE 3D X-RAY PORTAL SCAN]'}
                     </button>
                   </div>
                 </div>
 
-                {/* Right Card: Border Security & Quarantine Telemetry */}
-                <div className="pf-panel">
-                  <div className="pf-panel-header">
-                    <span className="pf-panel-title">Border Security &amp; Quarantine Readout</span>
-                    <span className="pf-panel-tag pf-mono">BOC / BPI</span>
-                  </div>
-
-                  <div className="pf-metric-cards">
-                    <div className="pf-metric-box">
-                      <span className="pf-metric-label">Scan Integrity</span>
-                      <strong className="pf-metric-val pf-mono pf-cyan">
-                        {xrayProgress}% VERIFIED
-                      </strong>
-                    </div>
-                    <div className="pf-metric-box">
-                      <span className="pf-metric-label">Density Anomalies</span>
-                      <strong className="pf-metric-val pf-mono pf-emerald">
-                        0 DETECTED
-                      </strong>
-                    </div>
-                    <div className="pf-metric-box">
-                      <span className="pf-metric-label">Phytosanitary Quarantine</span>
-                      <strong className="pf-metric-val pf-mono pf-emerald">
-                        PASSED
-                      </strong>
-                    </div>
-                  </div>
-
-                  <div className="pf-table">
-                    <div className="pf-table-row">
-                      <span className="pf-table-label">Harmonized System (HS) Code</span>
-                      <span className="pf-table-val pf-mono pf-cyan">{hsInfo.code}</span>
-                    </div>
-                    <div className="pf-table-row">
-                      <span className="pf-table-label">Declared Commodity</span>
-                      <span className="pf-table-val">{hsInfo.desc}</span>
-                    </div>
-                    <div className="pf-table-row">
-                      <span className="pf-table-label">Radiation Portal Monitor</span>
-                      <span className="pf-table-val pf-mono pf-emerald">0.08 µSv/h (NORMAL)</span>
-                    </div>
-                    <div className="pf-table-row">
-                      <span className="pf-table-label">Customs Anti-Smuggling Status</span>
-                      <span className="pf-table-val pf-mono pf-emerald">
-                        {xrayCompleted ? 'CLEARED FOR LOADING' : 'AWAITING SCAN'}
+                {/* Right Card: Terminal Yard Block Routing with Category Interlock */}
+                <div className="pf-panel" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                  <div>
+                    <div className="pf-panel-header">
+                      <span className="pf-panel-title">Terminal Yard Staging Block</span>
+                      <span
+                        className={`pf-panel-tag pf-mono ${
+                          isYardZoneCompliant ? 'pf-emerald' : 'pf-crimson'
+                        }`}
+                      >
+                        {isYardZoneCompliant ? 'BLOCK VERIFIED' : 'ROUTING CONFLICT'}
                       </span>
                     </div>
+
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                        gap: '8px',
+                        marginTop: '6px'
+                      }}
+                    >
+                      {[
+                        {
+                          id: 'REEFER_YARD',
+                          title: 'Reefer Block R-02',
+                          desc: '440V shore power (-4.2°C) for perishables.'
+                        },
+                        {
+                          id: 'DRY_CY',
+                          title: 'Dry Yard CY-04',
+                          desc: 'Ambient RTG stack for dry & electronics.'
+                        },
+                        {
+                          id: 'HAZMAT_BAY',
+                          title: 'Hazmat Isolation Bay HZ-01',
+                          desc: 'Bunded IMDG Class 3 fire-suppression isolation zone for fuels & chemicals.',
+                          fullSpan: true
+                        }
+                      ].map((zone) => {
+                        const isSelected = selectedYardZone === zone.id;
+                        const isRec = requiredYardZone === zone.id;
+                        const isConflict = isSelected && !isYardZoneCompliant;
+                        return (
+                          <label
+                            key={zone.id}
+                            className={`pf-radio-card ${isSelected ? 'is-selected' : ''}`}
+                            style={{
+                              gridColumn: zone.fullSpan ? '1 / -1' : 'auto',
+                              padding: '8px 10px',
+                              margin: 0,
+                              borderColor: isConflict
+                                ? 'rgba(239, 68, 68, 0.85)'
+                                : isRec
+                                ? 'rgba(16, 185, 129, 0.65)'
+                                : undefined,
+                              background: isConflict
+                                ? 'rgba(239, 68, 68, 0.12)'
+                                : isRec && isSelected
+                                ? 'rgba(16, 185, 129, 0.10)'
+                                : undefined
+                            }}
+                            onClick={() => setSelectedYardZone(zone.id)}
+                          >
+                            <div className="pf-radio-top" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                              <div className="pf-radio-title-row">
+                                <span
+                                  className="pf-radio-indicator"
+                                  style={isConflict ? { borderColor: '#ef4444', background: '#ef4444' } : undefined}
+                                />
+                                <strong style={{ fontSize: '11.5px' }}>{zone.title}</strong>
+                              </div>
+                              {isRec && (
+                                <span className="pf-badge-recommended pf-mono" style={{ fontSize: '9px', padding: '1px 5px' }}>
+                                  [RECOMMENDED]
+                                </span>
+                              )}
+                            </div>
+                            <p style={{ margin: '4px 0 0', fontSize: '10.5px', lineHeight: 1.35 }}>
+                              {zone.desc}
+                            </p>
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
+
+                  {yardConflictMessage && (
+                    <div
+                      className="pf-mono"
+                      style={{
+                        marginTop: '8px',
+                        padding: '6px 9px',
+                        borderRadius: '6px',
+                        background: 'rgba(239, 68, 68, 0.14)',
+                        border: '1px solid rgba(239, 68, 68, 0.5)',
+                        color: '#fca5a5',
+                        fontSize: '10px',
+                        lineHeight: 1.35
+                      }}
+                    >
+                      &#9888; {yardConflictMessage}
+                    </div>
+                  )}
                 </div>
               </div>
 
               <footer className="pf-footer">
                 <div className="pf-footer-meta">
-                  <span className="pf-mono">BORDER CONTROL:</span> Container must reach 100% radiographic verification before yard dispatch.
+                  <span className="pf-mono">PCS / BOC INTERLOCK:</span>{' '}
+                  {isYardZoneCompliant
+                    ? `SOLAS VGM, eB/L EDI, and NII X-Ray verified for ${destination.toUpperCase()}.`
+                    : 'Resolve WMS Yard Block routing conflict above before entering TOS Priority Queue.'}
                 </div>
                 <button
                   type="button"
                   className={`pf-action-btn ${
                     tourStep === 4 ? 'pf-spotlight-active' : ''
                   }`}
-                  disabled={!xrayCompleted || isProcessing}
-                  onClick={() => completeStep(3, 4)}
+                  style={
+                    !isYardZoneCompliant && xrayCompleted
+                      ? {
+                          background: 'rgba(239, 68, 68, 0.18)',
+                          border: '1px solid rgba(239, 68, 68, 0.55)',
+                          color: '#fca5a5',
+                          cursor: 'not-allowed'
+                        }
+                      : undefined
+                  }
+                  disabled={!xrayCompleted || !isYardZoneCompliant || isProcessing}
+                  onClick={() => {
+                    if (!isYardZoneCompliant) return;
+                    completeStep(1, 2);
+                  }}
                 >
-                  {xrayCompleted
-                    ? '[PROCEED TO TOS YARD QUEUE →]'
-                    : '[COMPLETE X-RAY SCAN TO UNLOCK]'}
+                  {!xrayCompleted
+                    ? '[RUN 3D X-RAY SCAN TO UNLOCK]'
+                    : !isYardZoneCompliant
+                    ? '[CANNOT CLEAR GATE: ROUTING ERROR]'
+                    : '[CLEAR GATE & ENTER TOS PRIORITY QUEUE →]'}
                 </button>
               </footer>
             </section>
           )}
 
           {/* =========================================================
-              TICKET #4: TOS YARD QUEUE & MIN-HEAP PRIORITY
+              STAGE #2: TOS YARD QUEUE & MIN-HEAP PRIORITY
              ========================================================= */}
-          {activeStep === 4 && (
+          {activeStep === 2 && (
             <section className="pf-stage">
               <div className="pf-stage-bar">
                 <div className="pf-stage-title-group">
                   <span className="pf-stage-kicker pf-mono">
-                    TKT-04 // WMS &amp; TOS ALGORITHMIC DISPATCH
+                    STAGE-02 // WMS &amp; TOS ALGORITHMIC DISPATCH
                   </span>
                   <h2>Yard Handling Equipment &amp; Binary Min-Heap Priority Queue</h2>
                 </div>
@@ -1388,7 +1162,7 @@ const PortFlowModal = ({
                   tourStep === 3 ? 'pf-spotlight-active' : ''
                 }`}
               >
-                {/* Left Card: Ranked Queue (formerly Inventory Cards) */}
+                {/* Left Card: Ranked Queue */}
                 <div className="pf-panel">
                   <div className="pf-panel-header">
                     <span className="pf-panel-title">Active Batch Inventory Manifest</span>
@@ -1446,19 +1220,39 @@ const PortFlowModal = ({
                   {isHoldingInQueue && (
                     <div className="pf-action-strip">
                       <div className="pf-action-strip-text pf-mono">
-                        <span className="pf-action-strip-label">CONSOLIDATION CUT-OFF ({isPerishable ? '2M REEFER' : '5M DRY'})</span>
+                        <span className="pf-action-strip-label">
+                          {isBerthOccupiedByOtherDest
+                            ? `BERTH 02 BUSY (${liveTerminalQueue.active_berth.destination.toUpperCase()} VESSEL)`
+                            : `CONSOLIDATION CUT-OFF (${isPerishable ? '2M REEFER' : '5M DRY'})`}
+                        </span>
                         <strong className="pf-action-strip-timer pf-amber">
                           {formattedCutoff} • RANK #{queuedEntry?.rank || 1}{' '}
-                          {(queuedEntry?.rank || 1) === 1 ? '[ROOT]' : ''}
+                          {(queuedEntry?.rank || 1) === 1
+                            ? dispatchMode === 'FIFO'
+                              ? '[HEAD]'
+                              : '[ROOT]'
+                            : ''}
                         </strong>
                       </div>
                       <button
                         type="button"
                         className="pf-action-strip-btn pf-mono"
-                        disabled={isSkippingCutoff}
+                        disabled={isSkippingCutoff || isBerthOccupiedByOtherDest}
                         onClick={handleSkipCutoff}
                       >
-                        {isSkippingCutoff ? 'PROMOTING...' : <><FastForwardIcon /> SKIP CUT-OFF & DISPATCH ROOT</>}
+                        {isSkippingCutoff ? (
+                          'PROMOTING...'
+                        ) : isBerthOccupiedByOtherDest ? (
+                          '[BERTH BUSY • AWAITING SAIL]'
+                        ) : canCoLoadActiveBerth ? (
+                          <>
+                            <FastForwardIcon /> CO-LOAD INTO BERTH 02 ({liveTerminalQueue.active_berth.batch_count}/3)
+                          </>
+                        ) : (
+                          <>
+                            <FastForwardIcon /> SKIP CUT-OFF &amp; DISPATCH ROOT
+                          </>
+                        )}
                       </button>
                     </div>
                   )}
@@ -1488,14 +1282,14 @@ const PortFlowModal = ({
                     </div>
                   </div>
 
-                  {/* Min-Heap Tree Modal Trigger Button */}
+                  {/* Min-Heap Tree / FIFO Visualizer Modal Trigger Button */}
                   <button 
                     type="button" 
                     className="pf-secondary-btn pf-mono" 
                     style={{ marginTop: '4px' }}
                     onClick={() => setIsHeapTreeModalOpen(true)}
                   >
-                    [ <EyeIcon /> VIEW MIN-HEAP TREE DIAGRAM ]
+                    [ <EyeIcon /> {dispatchMode === 'FIFO' ? 'VIEW FIFO ARRIVAL QUEUE DIAGRAM' : 'VIEW MIN-HEAP TREE DIAGRAM'} ]
                   </button>
                 </div>
               </div>
@@ -1507,11 +1301,13 @@ const PortFlowModal = ({
                     ? liveTerminalQueue.active_berth
                       ? `Consignment ${shipId} staged at Export Processing Zone (Rank #${
                           queuedEntry?.rank || 1
-                        }) while ${liveTerminalQueue.active_berth.ship_id} occupies Berth 02.`
+                        }) while ${liveTerminalQueue.active_berth.ship_id} (${
+                          liveTerminalQueue.active_berth.destination
+                        }) occupies Berth 02.`
                       : `Consignment ${shipId} ranked #${
                           queuedEntry?.rank || 1
-                        } [ROOT] in Export Zone — Cut-off window (${formattedCutoff}) active for multi-cargo preemption.`
-                    : `Consignment ${shipId} popped from Min-Heap Root onto Berth 02 West.`}
+                        } [${dispatchMode === 'FIFO' ? 'HEAD' : 'ROOT'}] in Export Zone — Cut-off window (${formattedCutoff}) active.`
+                    : `Consignment ${shipId} popped onto Berth 02 West (${destination.toUpperCase()}).`}
                 </div>
                 <button
                   type="button"
@@ -1521,23 +1317,29 @@ const PortFlowModal = ({
                   disabled={isProcessing || isHoldingInQueue}
                   onClick={() => {
                     if (isHoldingInQueue) return;
-                    completeStep(4, 5);
+                    completeStep(2, 3);
                   }}
                 >
                   {isHoldingInQueue
-                    ? `[HOLDING IN EXPORT ZONE • RANK #${queuedEntry?.rank || 1} — CUT-OFF ${formattedCutoff}]`
+                    ? isBerthOccupiedByOtherDest
+                      ? `[BERTH 02 BUSY • ${liveTerminalQueue.active_berth.destination.toUpperCase()} LOADING]`
+                      : `[HOLDING IN EXPORT ZONE • RANK #${queuedEntry?.rank || 1} — CUT-OFF ${formattedCutoff}]`
                     : isProcessing
                     ? 'DISPATCHING EQUIPMENT...'
-                    : '[PROCEED TO BERTH & STOWAGE PLAN (TKT-05) →]'}
+                    : '[PROCEED TO BERTH & STOWAGE PLAN (STAGE-03) →]'}
                 </button>
               </footer>
 
-              {/* Min-Heap Tree Modal Overlay */}
+              {/* Min-Heap Tree / FIFO Modal Overlay */}
               {isHeapTreeModalOpen && (
                 <div className="pf-tree-modal-backdrop" onClick={() => setIsHeapTreeModalOpen(false)}>
                   <div className="pf-tree-modal-content" onClick={e => e.stopPropagation()}>
                     <div className="pf-tree-modal-header">
-                      <h3 className="pf-mono">LIVE BINARY MIN-HEAP VISUALIZER</h3>
+                      <h3 className="pf-mono">
+                        {dispatchMode === 'FIFO'
+                          ? 'LIVE FIFO ARRIVAL QUEUE VISUALIZER'
+                          : 'LIVE BINARY MIN-HEAP VISUALIZER'}
+                      </h3>
                       <button 
                         type="button" 
                         className="pf-tour-skip-btn pf-mono" 
@@ -1547,69 +1349,94 @@ const PortFlowModal = ({
                       </button>
                     </div>
                     <div className="pf-heap-tree-box">
-                      <div className="pf-tree-diagram">
-                        <svg className="pf-tree-svg" viewBox="0 0 400 78" preserveAspectRatio="none">
-                          {displayHeapNodes[1] && (
-                            <line x1="200" y1="24" x2="105" y2="54" className="pf-tree-edge" />
-                          )}
-                          {displayHeapNodes[2] && (
-                            <line x1="200" y1="24" x2="295" y2="54" className="pf-tree-edge" />
-                          )}
-                        </svg>
-                        <div className="pf-tree-level pf-tree-level-0">
-                          {displayHeapNodes[0] && (
+                      {dispatchMode === 'FIFO' ? (
+                        <div className="pf-heap-list">
+                          {heapMetrics.queueList.slice(0, 3).map((item, idx) => (
                             <div
-                              className={`pf-tree-node is-root ${
-                                displayHeapNodes[0].ship_id === shipId ? 'is-mine' : ''
+                              key={item.id}
+                              className={`pf-heap-item ${idx === 0 ? 'is-root' : ''} ${
+                                item.isCurrent ? 'is-current-ship' : ''
                               }`}
                             >
-                              <span className="pf-node-idx pf-mono">
-                                {isBerthedLoading && displayHeapNodes[0].ship_id === shipId
-                                  ? '[0] ROOT • BERTH 02 LOCK'
-                                  : '[0] ROOT'}
+                              <div className="pf-heap-left">
+                                <span className="pf-heap-rank pf-mono">
+                                  {idx === 0 ? '[0] HEAD (FIRST-IN)' : `[${idx}] NEXT`}
+                                </span>
+                                <span className="pf-heap-desc">
+                                  <strong className="pf-mono">{item.id}</strong> &bull; {item.cargo} ({item.destination})
+                                </span>
+                              </div>
+                              <span className="pf-heap-score pf-mono">
+                                WAIT: {item.waitSec}s &bull; {item.score} PTS
                               </span>
-                              <strong className="pf-mono">{displayHeapNodes[0].ship_id}</strong>
-                              <span className="pf-node-key pf-mono">
-                                key: -{Number(displayHeapNodes[0].score).toFixed(1)} ({Number(displayHeapNodes[0].score).toFixed(1)} PTS)
-                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="pf-tree-diagram">
+                          <svg className="pf-tree-svg" viewBox="0 0 400 78" preserveAspectRatio="none">
+                            {displayHeapNodes[1] && (
+                              <line x1="200" y1="24" x2="105" y2="54" className="pf-tree-edge" />
+                            )}
+                            {displayHeapNodes[2] && (
+                              <line x1="200" y1="24" x2="295" y2="54" className="pf-tree-edge" />
+                            )}
+                          </svg>
+                          <div className="pf-tree-level pf-tree-level-0">
+                            {displayHeapNodes[0] && (
+                              <div
+                                className={`pf-tree-node is-root ${
+                                  batchStorageIds.includes(displayHeapNodes[0].ship_id) ? 'is-mine' : ''
+                                }`}
+                              >
+                                <span className="pf-node-idx pf-mono">
+                                  {isBerthedLoading && batchStorageIds.includes(displayHeapNodes[0].ship_id)
+                                    ? '[0] ROOT • BERTH 02 LOCK'
+                                    : '[0] ROOT'}
+                                </span>
+                                <strong className="pf-mono">{displayHeapNodes[0].ship_id}</strong>
+                                <span className="pf-node-key pf-mono">
+                                  key: -{Number(displayHeapNodes[0].score).toFixed(1)} ({Number(displayHeapNodes[0].score).toFixed(1)} PTS)
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                          {(displayHeapNodes[1] || displayHeapNodes[2]) && (
+                            <div className="pf-tree-level pf-tree-level-1">
+                              {displayHeapNodes[1] ? (
+                                <div
+                                  className={`pf-tree-node ${
+                                    batchStorageIds.includes(displayHeapNodes[1].ship_id) ? 'is-mine' : ''
+                                  }`}
+                                >
+                                  <span className="pf-node-idx pf-mono">[1] L-CHILD</span>
+                                  <strong className="pf-mono">{displayHeapNodes[1].ship_id}</strong>
+                                  <span className="pf-node-key pf-mono">
+                                    -{Number(displayHeapNodes[1].score).toFixed(1)} ({Number(displayHeapNodes[1].score).toFixed(1)} PTS)
+                                  </span>
+                                </div>
+                              ) : (
+                                <div className="pf-tree-node-spacer" />
+                              )}
+                              {displayHeapNodes[2] ? (
+                                <div
+                                  className={`pf-tree-node ${
+                                    batchStorageIds.includes(displayHeapNodes[2].ship_id) ? 'is-mine' : ''
+                                  }`}
+                                >
+                                  <span className="pf-node-idx pf-mono">[2] R-CHILD</span>
+                                  <strong className="pf-mono">{displayHeapNodes[2].ship_id}</strong>
+                                  <span className="pf-node-key pf-mono">
+                                    -{Number(displayHeapNodes[2].score).toFixed(1)} ({Number(displayHeapNodes[2].score).toFixed(1)} PTS)
+                                  </span>
+                                </div>
+                              ) : (
+                                <div className="pf-tree-node-spacer" />
+                              )}
                             </div>
                           )}
                         </div>
-                        {(displayHeapNodes[1] || displayHeapNodes[2]) && (
-                          <div className="pf-tree-level pf-tree-level-1">
-                            {displayHeapNodes[1] ? (
-                              <div
-                                className={`pf-tree-node ${
-                                  displayHeapNodes[1].ship_id === shipId ? 'is-mine' : ''
-                                }`}
-                              >
-                                <span className="pf-node-idx pf-mono">[1] L-CHILD</span>
-                                <strong className="pf-mono">{displayHeapNodes[1].ship_id}</strong>
-                                <span className="pf-node-key pf-mono">
-                                  -{Number(displayHeapNodes[1].score).toFixed(1)} ({Number(displayHeapNodes[1].score).toFixed(1)} PTS)
-                                </span>
-                              </div>
-                            ) : (
-                              <div className="pf-tree-node-spacer" />
-                            )}
-                            {displayHeapNodes[2] ? (
-                              <div
-                                className={`pf-tree-node ${
-                                  displayHeapNodes[2].ship_id === shipId ? 'is-mine' : ''
-                                }`}
-                              >
-                                <span className="pf-node-idx pf-mono">[2] R-CHILD</span>
-                                <strong className="pf-mono">{displayHeapNodes[2].ship_id}</strong>
-                                <span className="pf-node-key pf-mono">
-                                  -{Number(displayHeapNodes[2].score).toFixed(1)} ({Number(displayHeapNodes[2].score).toFixed(1)} PTS)
-                                </span>
-                              </div>
-                            ) : (
-                              <div className="pf-tree-node-spacer" />
-                            )}
-                          </div>
-                        )}
-                      </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1618,14 +1445,14 @@ const PortFlowModal = ({
           )}
 
           {/* =========================================================
-              TICKET #5: BERTH ALLOCATION & STOWAGE PLAN
+              STAGE #3: BERTH ALLOCATION & STOWAGE PLAN
              ========================================================= */}
-          {activeStep === 5 && (
+          {activeStep === 3 && (
             <section className="pf-stage">
               <div className="pf-stage-bar">
                 <div className="pf-stage-title-group">
                   <span className="pf-stage-kicker pf-mono">
-                    TKT-05 // PMS BERTH &amp; VESSEL STOWAGE
+                    STAGE-03 // PMS BERTH &amp; VESSEL STOWAGE
                   </span>
                   <h2>Berth Confirmation &amp; Bay-Row-Tier Vessel Stowage Plan</h2>
                 </div>
@@ -1679,7 +1506,7 @@ const PortFlowModal = ({
                 </div>
 
                 {/* Right Card: Multi-Slot Bay-Row-Tier Vessel Stowage Plan (Heap Priority Ordered) */}
-                <div className="pf-panel">
+                <div className="pf-panel" style={{ overflowY: 'auto' }}>
                   <div className="pf-panel-header">
                     <span className="pf-panel-title">
                       Bay-Row-Tier Vessel Stowage Plan ({batchStowagePlan.length} Lift{batchStowagePlan.length > 1 ? 's' : ''})
@@ -1688,33 +1515,42 @@ const PortFlowModal = ({
                       TOTAL {totalBatchWeightKg.toLocaleString()} KG
                     </span>
                   </div>
-                  <p className="pf-panel-description">
-                    Cell guide slots assigned in Min-Heap priority order aboard <em>MV WHARF-ALPHA</em> prior to multi-lift STS crane hoist:
-                  </p>
-
-                  <div className="pf-radio-group">
+                  <div className="pf-heap-list" style={{ marginTop: '4px', gap: '6px' }}>
                     {batchStowagePlan.map((entry, idx) => (
                       <div
                         key={entry.shipId}
-                        className={`pf-radio-card ${idx === 0 ? 'is-selected' : ''}`}
-                        onClick={() => {
-                          if (idx === 0) setSelectedStowageSlot(entry.slot);
+                        className={`pf-heap-item ${idx === 0 ? 'is-root' : 'is-current-ship'}`}
+                        style={{
+                          flexDirection: 'column',
+                          alignItems: 'stretch',
+                          gap: '3px',
+                          padding: '7px 10px'
                         }}
                       >
-                        <div className="pf-radio-top">
-                          <div className="pf-radio-title-row">
-                            <span className="pf-radio-indicator" />
-                            <strong className="pf-mono">
-                              LIFT #{idx + 1} ({entry.shipId}) ➔ {entry.slot}
-                            </strong>
-                          </div>
-                          <span className="pf-badge-recommended pf-mono">
-                            {idx === 0 ? '[ROOT #1]' : `[QUEUE #${idx + 1}]`}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                          <strong
+                            className="pf-mono"
+                            style={{
+                              fontSize: '10.5px',
+                              color: '#f8fafc',
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis'
+                            }}
+                          >
+                            LIFT #{idx + 1} ({entry.shipId}) &rarr; {entry.slot}
+                          </strong>
+                          <span
+                            className="pf-badge-recommended pf-mono"
+                            style={{ whiteSpace: 'nowrap', fontSize: '9.5px', padding: '1px 6px', flexShrink: 0 }}
+                          >
+                            {idx === 0 ? `ROOT #1 • ${entry.score} PTS` : `LIFT #${idx + 1} • ${entry.score} PTS`}
                           </span>
                         </div>
-                        <p>
-                          <strong>{entry.cargo}</strong> ({entry.weightKg.toLocaleString()} kg) • {entry.deckZone}. {entry.note}
-                        </p>
+                        <div style={{ fontSize: '11px', color: '#cbd5e1', lineHeight: 1.3 }}>
+                          <strong>{entry.cargo}</strong> ({entry.weightKg.toLocaleString()} kg) &bull;{' '}
+                          <span style={{ color: '#38bdf8' }}>{entry.deckZone}</span>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1723,7 +1559,7 @@ const PortFlowModal = ({
 
               <footer className="pf-footer">
                 <div className="pf-footer-meta">
-                  <span className="pf-mono">PORT AUTHORITY CLEARANCE:</span> All 5 PCS/TOS tickets verified. Vessel cleared for departure.
+                  <span className="pf-mono">PORT AUTHORITY CLEARANCE:</span> All 3 PCS/TOS clearance stages verified. Vessel cleared for loading.
                 </div>
                 <button
                   type="button"

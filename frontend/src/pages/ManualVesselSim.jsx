@@ -9,6 +9,37 @@ const CAMERA_MODES = [
   { id: 4, key: '4', label: 'ORBIT' }
 ];
 
+const playShipHornBlasts = (blastCount = 5) => {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    for (let i = 0; i < blastCount; i++) {
+      const start = now + i * 0.28;
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc1.type = 'sawtooth';
+      osc2.type = 'triangle';
+      osc1.frequency.setValueAtTime(146.8, start);
+      osc2.frequency.setValueAtTime(185.0, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.exponentialRampToValueAtTime(0.16, start + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.2);
+      osc1.connect(gain);
+      osc2.connect(gain);
+      gain.connect(ctx.destination);
+      osc1.start(start);
+      osc2.start(start);
+      osc1.stop(start + 0.21);
+      osc2.stop(start + 0.21);
+    }
+  } catch {
+    // Ignore audio context block before user gesture
+  }
+};
+
 const ManualVesselSimContent = ({
   weatherState = 'NOMINAL',
   cargo = 'Container Cargo',
@@ -38,9 +69,15 @@ const ManualVesselSimContent = ({
     cameraModeRef.current = m;
   };
 
+  const [thrusterInput, setThrusterInput] = useState(0);
+  const [hornPulse, setHornPulse] = useState(false);
+  const telegraphDraggingRef = useRef(false);
+  const thrusterDraggingRef = useRef(false);
+
   const [hud, setHud] = useState({
     speed: 0,
     throttle: 0,
+    rpm: 0,
     rudder: 0,
     rollDeg: 0,
     signedRollDeg: 0,
@@ -54,24 +91,49 @@ const ManualVesselSimContent = ({
     radarWaypoints: []
   });
 
-  const [showControls, setShowControls] = useState(true);
-  const controlsFadeTimerRef = useRef(null);
+  const WALKTHROUGH_STEPS = [
+    {
+      id: 'thruster',
+      title: 'Bow Thruster & COLREGs Horn',
+      desc: 'Drag the joystick left/right or hold [Q] / [E] to push the ship bow sideways during tight maneuvers. Press [H] or click HORN to sound 5 danger blasts.'
+    },
+    {
+      id: 'helm',
+      title: 'Main Helm Wheel & Inclinometer',
+      desc: 'Use [A] / [D] to steer the rudder. Watch the Heel Limit bar—turning too fast above 42° will capsize the vessel.'
+    },
+    {
+      id: 'telegraph',
+      title: 'Twin Engine Order Telegraphs',
+      desc: 'Use [W] / [S], drag the yellow levers, or click quick orders to control ahead/astern thrust. Press [SPACE] for emergency all-stop.'
+    },
+    {
+      id: 'dials',
+      title: 'Engine RPM & Rudder Gauges',
+      desc: 'Top dial monitors propeller shaft RPM (0–120). Bottom dial shows live rudder angle deflection in degrees.'
+    }
+  ];
 
-  const triggerControlsAutoFade = () => {
-    if (controlsFadeTimerRef.current) clearTimeout(controlsFadeTimerRef.current);
-    controlsFadeTimerRef.current = setTimeout(() => {
-      setShowControls(false);
-    }, 4000);
+  const [walkthroughStep, setWalkthroughStep] = useState(null);
+  const activeTourId = walkthroughStep !== null ? WALKTHROUGH_STEPS[walkthroughStep]?.id : null;
+
+  const startWalkthrough = () => {
+    switchCameraMode(2);
+    setWalkthroughStep(0);
   };
 
-  useEffect(() => {
-    triggerControlsAutoFade();
-    return () => {
-      if (controlsFadeTimerRef.current) clearTimeout(controlsFadeTimerRef.current);
-    };
-  }, []);
+  const triggerHornSignal = () => {
+    playShipHornBlasts(5);
+    setHornPulse(true);
+    setTimeout(() => setHornPulse(false), 1400);
+  };
 
-  const keysRef = useRef({ w: false, s: false, a: false, d: false, space: false });
+  const setTelegraphLevel = (pct) => {
+    const clamped = Math.max(-25, Math.min(100, pct));
+    simRef.current.throttle = (clamped / 100) * simRef.current.maxSpeedCap;
+  };
+
+  const keysRef = useRef({ w: false, s: false, a: false, d: false, q: false, e: false, space: false });
   const camOrbitRef = useRef({
     isRightDown: false,
     lastX: 0,
@@ -85,6 +147,7 @@ const ManualVesselSimContent = ({
     speed: 0,
     throttle: 0,
     rudderAngle: 0,
+    thrusterForce: 0,
     yawRate: 0,
     heading: 0,
     rollAngle: 0,
@@ -520,6 +583,9 @@ const ManualVesselSimContent = ({
       if (k === 's' || e.key === 'ArrowDown') keysRef.current.s = true;
       if (k === 'a' || e.key === 'ArrowLeft') keysRef.current.a = true;
       if (k === 'd' || e.key === 'ArrowRight') keysRef.current.d = true;
+      if (k === 'q') keysRef.current.q = true;
+      if (k === 'e') keysRef.current.e = true;
+      if (k === 'h' && !e.repeat) triggerHornSignal();
       if (e.code === 'Space' || e.key === ' ') keysRef.current.space = true;
       
       if (k === '1') switchCameraMode(1);
@@ -534,6 +600,8 @@ const ManualVesselSimContent = ({
       if (k === 's' || e.key === 'ArrowDown') keysRef.current.s = false;
       if (k === 'a' || e.key === 'ArrowLeft') keysRef.current.a = false;
       if (k === 'd' || e.key === 'ArrowRight') keysRef.current.d = false;
+      if (k === 'q') keysRef.current.q = false;
+      if (k === 'e') keysRef.current.e = false;
       if (e.code === 'Space' || e.key === ' ') keysRef.current.space = false;
     };
 
@@ -711,13 +779,24 @@ const ManualVesselSimContent = ({
           s.rudderAngle *= Math.pow(0.25, dt);
         }
 
+        if (keysRef.current.q) {
+          s.thrusterForce = 1;
+        } else if (keysRef.current.e) {
+          s.thrusterForce = -1;
+        } else if (!thrusterDraggingRef.current) {
+          s.thrusterForce *= Math.pow(0.08, dt);
+          if (Math.abs(s.thrusterForce) < 0.02) s.thrusterForce = 0;
+        }
+
         const effectiveSpeedFactor = Math.max(0.22, Math.abs(s.speed) / 35) * (s.speed >= 0 ? 1 : -0.5);
-        const targetYawRate = (s.rudderAngle / 35) * 0.68 * effectiveSpeedFactor;
+        const rudderYaw = (s.rudderAngle / 35) * 0.68 * effectiveSpeedFactor;
+        const thrusterYaw = s.thrusterForce * 0.36;
+        const targetYawRate = rudderYaw + thrusterYaw;
         s.yawRate += (targetYawRate - s.yawRate) * (1.8 / s.dynamicWeightFactor) * dt;
         s.heading += s.yawRate * dt;
 
         const speedRatio = Math.abs(s.speed) / 32;
-        const centrifugalRollTorque = s.yawRate * speedRatio * 78 * s.dynamicWeightFactor;
+        const centrifugalRollTorque = rudderYaw * speedRatio * 78 * s.dynamicWeightFactor;
         const rollAmp = isCyclone ? 9.8 : isDeteriorating ? 5.0 : 1.7;
         const swellTorque = Math.sin(elapsed * OMEGA_LONG) * (rollAmp * 0.62);
         
@@ -734,8 +813,9 @@ const ManualVesselSimContent = ({
         }
 
         const forwardStep = s.speed * 0.65 * dt;
-        playerGroup.position.x += -Math.sin(s.heading) * forwardStep;
-        playerGroup.position.z += -Math.cos(s.heading) * forwardStep;
+        const lateralBowPush = -s.thrusterForce * 4.2 * dt;
+        playerGroup.position.x += -Math.sin(s.heading) * forwardStep + Math.cos(s.heading) * lateralBowPush;
+        playerGroup.position.z += -Math.cos(s.heading) * forwardStep - Math.sin(s.heading) * lateralBowPush;
         playerGroup.rotation.y = s.heading;
 
         hullTiltGroup.rotation.z = THREE.MathUtils.degToRad(s.rollAngle);
@@ -924,11 +1004,14 @@ const ManualVesselSimContent = ({
         });
 
         const normHeading = ((Math.round(-THREE.MathUtils.radToDeg(s.heading)) % 360) + 360) % 360;
+        const computedRpm = Math.min(120, Math.round((Math.abs(s.speed) / 55) * 120));
+        setThrusterInput(s.thrusterForce);
 
         setHud((prev) => ({
           ...prev,
           speed: Math.round(s.speed),
-          throttle: Math.round(s.throttle),
+          throttle: Math.round((s.throttle / s.maxSpeedCap) * 100),
+          rpm: computedRpm,
           rudder: Math.round(s.rudderAngle),
           rollDeg: absRoll,
           signedRollDeg: Math.round(s.rollAngle),
@@ -977,6 +1060,8 @@ const ManualVesselSimContent = ({
   const rollColor = isCriticalHeel ? '#ef4444' : isCautionHeel ? '#f1c40f' : '#2ecc71';
   const heelStatusTag = isCriticalHeel ? '[CRITICAL]' : isCautionHeel ? '[CAUTION]' : '[STABLE]';
   const speedKnots = (Math.abs(hud.speed) * 0.54).toFixed(1);
+  const rpmNeedleAngle = -120 + (hud.rpm / 120) * 240;
+  const rudderNeedleAngle = (-hud.rudder / 35) * 90;
 
   // Common Nav Metrics to share between floating and embedded states
   const navMetricsContent = (
@@ -1087,90 +1172,192 @@ const ManualVesselSimContent = ({
           </div>
 
           {/* CONSOLE LEDGE — the physical dashboard surface */}
-          <div style={{ width: '100%', height: '28%', background: 'linear-gradient(180deg, #1a2538 0%, #131c2b 100%)', borderTop: '3px solid #2a3d55', display: 'flex', justifyContent: 'space-between', alignItems: 'stretch', padding: '0', boxSizing: 'border-box', position: 'relative' }}>
+          <div style={{ width: '100%', height: '29%', background: 'linear-gradient(180deg, #1a2538 0%, #111827 100%)', borderTop: '3px solid #2a3d55', display: 'flex', justifyContent: 'space-between', alignItems: 'stretch', padding: '0', boxSizing: 'border-box', position: 'relative' }}>
 
-            {/* ── LEFT WING: RADAR / ARPA MFD ── */}
-            <div style={{
-              width: '26%',
-              height: '100%',
-              background: 'linear-gradient(180deg, #0a1420 0%, #0d1826 100%)',
-              borderRight: '2px solid #2a3d55',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 8,
-              padding: '10px 12px',
-              boxSizing: 'border-box',
-              boxShadow: 'inset 0 0 28px rgba(0,0,0,0.75), 0 0 18px rgba(6, 182, 212, 0.08)',
-            }}>
-              {/* label bar */}
-              <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8.5, color: '#38bdf8', fontWeight: 700, letterSpacing: 1 }}>RADAR / ARPA</span>
-                <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8, color: '#475569' }}>3.0 NM</span>
-              </div>
-              
-              {/* Radar display area */}
-              <div style={{
-                position: 'relative',
-                height: '100%',
-                aspectRatio: '1 / 1',
-                maxWidth: '100%',
-                margin: '0 auto',
-                background: 'radial-gradient(circle, rgba(14, 34, 56, 0.72) 0%, rgba(4, 10, 20, 0.95) 100%)',
-                borderRadius: '50%',
-                border: '1px solid rgba(56, 189, 248, 0.25)',
-                overflow: 'hidden',
-              }}>
-                <div style={{ position: 'absolute', inset: '15%', borderRadius: '50%', border: '1px dashed rgba(56, 189, 248, 0.2)' }} />
-                <div style={{ position: 'absolute', inset: '35%', borderRadius: '50%', border: '1px dashed rgba(56, 189, 248, 0.15)' }} />
-                <div style={{ position: 'absolute', top: '50%', left: 0, right: 0, height: 1, background: 'rgba(56, 189, 248, 0.12)' }} />
-                <div style={{ position: 'absolute', left: '50%', top: 0, bottom: 0, width: 1, background: 'rgba(56, 189, 248, 0.12)' }} />
-                <svg viewBox="0 0 150 150" preserveAspectRatio="xMidYMid meet" style={{ position: 'absolute', width: '100%', height: '100%', inset: 0, pointerEvents: 'none' }}>
-                  {hud.radarWaypoints.length > 1 && (
-                    <polyline fill="none" stroke="rgba(56, 189, 248, 0.55)" strokeWidth="1.8" strokeDasharray="3 3" points={hud.radarWaypoints.map((p) => `${p.x},${p.y}`).join(' ')} />
-                  )}
-                  {hud.radarWaypoints.map((p, i) => (
-                    <circle key={i} cx={p.x} cy={p.y} r="2" fill="#38bdf8" opacity="0.8" />
+            {/* ── LEFT WING (27%): RADAR SCOPE + BOW THRUSTER JOYSTICK & HORN ── */}
+            <div style={{ width: '27%', height: '100%', background: 'linear-gradient(180deg, #0a1420 0%, #0d1826 100%)', borderRight: '2px solid #2a3d55', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '10px 12px', boxSizing: 'border-box', pointerEvents: 'auto' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'space-between', height: '100%', flex: 1 }}>
+                <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8.5, color: '#38bdf8', fontWeight: 700, letterSpacing: 1 }}>RADAR / ARPA</span>
+                  <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8, color: '#64748b' }}>3.0 NM</span>
+                </div>
+                <div style={{ position: 'relative', height: '74%', aspectRatio: '1 / 1', background: 'radial-gradient(circle, rgba(14, 34, 56, 0.78) 0%, rgba(4, 10, 20, 0.96) 100%)', borderRadius: '50%', border: '1px solid rgba(56, 189, 248, 0.28)', overflow: 'hidden' }}>
+                  <div style={{ position: 'absolute', inset: '18%', borderRadius: '50%', border: '1px dashed rgba(56, 189, 248, 0.2)' }} />
+                  <div style={{ position: 'absolute', inset: '40%', borderRadius: '50%', border: '1px dashed rgba(56, 189, 248, 0.15)' }} />
+                  <svg viewBox="0 0 150 150" preserveAspectRatio="xMidYMid meet" style={{ position: 'absolute', width: '100%', height: '100%', inset: 0, pointerEvents: 'none' }}>
+                    {hud.radarWaypoints.length > 1 && (
+                      <polyline fill="none" stroke="rgba(56, 189, 248, 0.6)" strokeWidth="2" strokeDasharray="3 3" points={hud.radarWaypoints.map((p) => `${p.x},${p.y}`).join(' ')} />
+                    )}
+                  </svg>
+                  <div style={{ position: 'absolute', inset: 0, borderRadius: '50%', background: 'conic-gradient(from 0deg, rgba(56, 189, 248, 0.32) 0deg, transparent 55deg, transparent 360deg)', animation: 'radarSweepSpin 3.2s linear infinite' }} />
+                  {hud.radarBlips.map((b, idx) => (
+                    <div key={idx} style={{ position: 'absolute', left: `${(b.x / 150) * 100}%`, top: `${(b.y / 150) * 100}%`, width: b.size, height: b.size, borderRadius: '50%', background: b.color, boxShadow: `0 0 6px ${b.color}`, transform: 'translate(-50%, -50%)' }} />
                   ))}
-                </svg>
-                <div style={{ position: 'absolute', inset: 0, borderRadius: '50%', background: 'conic-gradient(from 0deg, rgba(56, 189, 248, 0.32) 0deg, transparent 55deg, transparent 360deg)', animation: 'radarSweepSpin 3.2s linear infinite' }} />
-                {hud.radarBlips.map((b, idx) => (
-                  <div key={idx} style={{ position: 'absolute', left: `${(b.x / 150) * 100}%`, top: `${(b.y / 150) * 100}%`, width: b.size, height: b.size, borderRadius: '50%', background: b.color, boxShadow: `0 0 6px ${b.color}`, transform: 'translate(-50%, -50%)' }} />
-                ))}
-                <div style={{ position: 'absolute', left: '50%', top: '50%', width: 6, height: 6, borderRadius: '50%', background: '#ffffff', boxShadow: '0 0 6px #ffffff', transform: 'translate(-50%, -50%)' }} />
+                  <div style={{ position: 'absolute', left: '50%', top: '50%', width: 6, height: 6, borderRadius: '50%', background: '#ffffff', transform: 'translate(-50%, -50%)' }} />
+                </div>
+                <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', fontFamily: "'Space Mono', monospace", fontSize: 8 }}>
+                  <span style={{ color: '#64748b' }}>HDG <strong style={{ color: '#38bdf8' }}>{hud.headingDeg.toString().padStart(3, '0')}°</strong></span>
+                  <span style={{ color: '#64748b' }}>SPD <strong style={{ color: '#2ecc71' }}>{speedKnots}kt</strong></span>
+                </div>
               </div>
-              
-              {/* bottom data row */}
-              <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8, color: '#64748b' }}>HDG</span>
-                <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8, color: '#38bdf8', fontWeight: 700 }}>{hud.headingDeg.toString().padStart(3,'0')}°</span>
-                <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8, color: '#64748b' }}>SPD</span>
-                <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8, color: '#2ecc71', fontWeight: 700 }}>{(Math.abs(hud.speed) * 0.54).toFixed(1)}kt</span>
+
+              {/* BOW THRUSTER JOYSTICK & COLREGs HORN */}
+              <div
+                style={{
+                  width: 112,
+                  height: '100%',
+                  background: '#070e18',
+                  border: activeTourId === 'thruster' ? '2px solid #38bdf8' : '1px solid #1e293b',
+                  boxShadow: activeTourId === 'thruster' ? '0 0 24px rgba(56, 189, 248, 0.75)' : 'none',
+                  borderRadius: 10,
+                  padding: '8px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  transition: 'all 0.2s ease'
+                }}
+              >
+                <div style={{ fontFamily: "'Space Mono', monospace", fontSize: 8, color: '#38bdf8', fontWeight: 700, letterSpacing: 0.5, textAlign: 'center' }}>
+                  BOW THRUSTER
+                </div>
+
+                <div
+                  onMouseDown={(e) => {
+                    thrusterDraggingRef.current = true;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const relX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+                    simRef.current.thrusterForce = Math.max(-1, Math.min(1, -relX));
+                  }}
+                  onMouseMove={(e) => {
+                    if (!thrusterDraggingRef.current) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const relX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+                    simRef.current.thrusterForce = Math.max(-1, Math.min(1, -relX));
+                  }}
+                  onMouseUp={() => {
+                    thrusterDraggingRef.current = false;
+                    simRef.current.thrusterForce = 0;
+                  }}
+                  onMouseLeave={() => {
+                    if (thrusterDraggingRef.current) {
+                      thrusterDraggingRef.current = false;
+                      simRef.current.thrusterForce = 0;
+                    }
+                  }}
+                  title="Drag Left/Right or Hold [Q] / [E] for Bow Thruster"
+                  style={{
+                    position: 'relative',
+                    width: 68,
+                    height: 68,
+                    borderRadius: '50%',
+                    background: 'radial-gradient(circle, #1e293b 0%, #090f1a 100%)',
+                    border: `2px solid ${Math.abs(thrusterInput) > 0.05 ? '#38bdf8' : '#334155'}`,
+                    cursor: 'grab',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    boxShadow: 'inset 0 4px 10px rgba(0,0,0,0.85)'
+                  }}
+                >
+                  <span style={{ position: 'absolute', left: 5, fontSize: 7.5, fontFamily: "'Space Mono', monospace", color: '#2ecc71', fontWeight: 700 }}>P</span>
+                  <span style={{ position: 'absolute', right: 5, fontSize: 7.5, fontFamily: "'Space Mono', monospace", color: '#facc15', fontWeight: 700 }}>S</span>
+                  <div
+                    style={{
+                      width: 24,
+                      height: 24,
+                      borderRadius: '50%',
+                      background: 'radial-gradient(circle at 35% 35%, #64748b, #0f172a)',
+                      border: '2px solid #94a3b8',
+                      boxShadow: '0 4px 8px rgba(0,0,0,0.8)',
+                      transform: `translateX(${-thrusterInput * 18}px)`,
+                      transition: thrusterDraggingRef.current ? 'none' : 'transform 0.1s ease'
+                    }}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', gap: 4, width: '100%' }}>
+                  <button
+                    type="button"
+                    onMouseDown={() => { keysRef.current.q = true; }}
+                    onMouseUp={() => { keysRef.current.q = false; }}
+                    onMouseLeave={() => { keysRef.current.q = false; }}
+                    style={{ flex: 1, padding: '3px 0', borderRadius: 4, border: '1px solid #334155', background: '#0f172a', color: '#2ecc71', fontFamily: "'Space Mono', monospace", fontSize: 8, fontWeight: 700, cursor: 'pointer' }}
+                  >
+                    [Q]◄
+                  </button>
+                  <button
+                    type="button"
+                    onClick={triggerHornSignal}
+                    title="Sound 5 Short Blasts [H]"
+                    style={{
+                      flex: 1.4,
+                      padding: '3px 0',
+                      borderRadius: 4,
+                      border: `1px solid ${hornPulse ? '#facc15' : 'rgba(245, 158, 11, 0.45)'}`,
+                      background: hornPulse ? 'rgba(250, 204, 21, 0.25)' : '#171923',
+                      color: '#facc15',
+                      fontFamily: "'Space Mono', monospace",
+                      fontSize: 8,
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {hornPulse ? '5x BLAST' : 'HORN[H]'}
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={() => { keysRef.current.e = true; }}
+                    onMouseUp={() => { keysRef.current.e = false; }}
+                    onMouseLeave={() => { keysRef.current.e = false; }}
+                    style={{ flex: 1, padding: '3px 0', borderRadius: 4, border: '1px solid #334155', background: '#0f172a', color: '#facc15', fontFamily: "'Space Mono', monospace", fontSize: 8, fontWeight: 700, cursor: 'pointer' }}
+                  >
+                    ►[E]
+                  </button>
+                </div>
               </div>
             </div>
 
             {/* ── CENTER CONSOLE: NAV METRICS + HELM WHEEL ── */}
-            <div style={{ position: 'absolute', left: '50%', bottom: 0, transform: 'translateX(-50%)', width: 620, height: '90%', background: 'linear-gradient(180deg, #0d1826 0%, #0a1220 100%)', border: '2px solid #2a3d55', borderBottom: 'none', borderRadius: '14px 14px 0 0', padding: '14px 24px 0', display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', alignItems: 'flex-start', gap: 20, boxShadow: 'inset 0 8px 28px rgba(0,0,0,0.6)', zIndex: 5, boxSizing: 'border-box' }}>
+            <div
+              style={{
+                position: 'absolute',
+                left: '47%',
+                bottom: 0,
+                transform: 'translateX(-50%)',
+                width: 510,
+                height: '90%',
+                background: 'linear-gradient(180deg, #0d1826 0%, #0a1220 100%)',
+                border: activeTourId === 'helm' ? '2px solid #38bdf8' : '2px solid #2a3d55',
+                boxShadow: activeTourId === 'helm' ? '0 0 26px rgba(56, 189, 248, 0.75)' : 'inset 0 8px 28px rgba(0,0,0,0.6)',
+                borderBottom: 'none',
+                borderRadius: '14px 14px 0 0',
+                padding: '12px 18px 0',
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr 1fr',
+                alignItems: 'flex-start',
+                gap: 12,
+                zIndex: 5,
+                boxSizing: 'border-box',
+                transition: 'all 0.2s ease'
+              }}
+            >
               {navMetricsContent}
             </div>
 
-            {/* ── CENTER HELM WHEEL — lowered so only upper 55% clears the ledge ── */}
+            {/* ── CENTER HELM WHEEL ── */}
             <div style={{
               position: 'absolute',
-              left: '50%',
-              /* bottom offset: wheel radius ≈ 125px, expose ~55% → bottom = -radius * 0.45 */
+              left: '47%',
               bottom: -56,
               transform: 'translateX(-50%)',
-              width: 250,
-              height: 250,
+              width: 245,
+              height: 245,
               zIndex: 10,
             }}>
               <svg viewBox="0 0 200 200" style={{ width: '100%', height: '100%', transform: `rotate(${-hud.rudder * 3.5}deg)`, transition: 'transform 0.1s linear', filter: 'drop-shadow(0 18px 18px rgba(0,0,0,0.75))' }}>
-                {/* outer rim */}
                 <circle cx="100" cy="100" r="90" fill="none" stroke="#0d1420" strokeWidth="18" />
                 <circle cx="100" cy="100" r="90" fill="none" stroke="#1e293b" strokeWidth="2" />
-                {/* grip texture arcs */}
                 {[0, 45, 90, 135, 180, 225, 270, 315].map((a, i) => {
                   const rad = (a * Math.PI) / 180;
                   const x1 = 100 + 83 * Math.sin(rad);
@@ -1179,112 +1366,181 @@ const ManualVesselSimContent = ({
                   const y2 = 100 - 90 * Math.cos(rad);
                   return <line key={i} x1={x1} y1={y1} x2={x2} y2={y2} stroke="#374151" strokeWidth="5" strokeLinecap="round" />;
                 })}
-                {/* spokes */}
                 <line x1="100" y1="14" x2="100" y2="186" stroke="#6b7280" strokeWidth="11" strokeLinecap="round" />
                 <line x1="14" y1="100" x2="186" y2="100" stroke="#6b7280" strokeWidth="11" strokeLinecap="round" />
                 <line x1="38" y1="38" x2="162" y2="162" stroke="#6b7280" strokeWidth="11" strokeLinecap="round" />
                 <line x1="38" y1="162" x2="162" y2="38" stroke="#6b7280" strokeWidth="11" strokeLinecap="round" />
-                {/* hub */}
                 <circle cx="100" cy="100" r="24" fill="#1e293b" />
                 <circle cx="100" cy="100" r="17" fill="#111827" />
-                {/* brand emblem (anchor silhouette stand-in) */}
                 <circle cx="100" cy="100" r="9" fill="none" stroke="#facc15" strokeWidth="2" />
-                <line x1="100" y1="92" x2="100" y2="108" stroke="#facc15" strokeWidth="2" strokeLinecap="round" />
-                <line x1="94" y1="96" x2="106" y2="96" stroke="#facc15" strokeWidth="1.5" strokeLinecap="round" />
               </svg>
             </div>
 
-            {/* ── RIGHT WING: GYRO COMPASS + TWIN TELEGRAPHS ── */}
-            <div style={{
-              width: '26%',
-              height: '100%',
-              background: 'linear-gradient(180deg, #0a1420 0%, #0d1826 100%)',
-              borderLeft: '2px solid #2a3d55',
-              marginLeft: 'auto',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 8,
-              padding: '8px 10px',
-              boxSizing: 'border-box',
-              boxShadow: 'inset 0 0 28px rgba(0,0,0,0.75)',
-            }}>
-              {/* label row */}
-              <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8, color: '#38bdf8', fontWeight: 700, letterSpacing: 1 }}>GYRO COMPASS</span>
-                <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8, color: '#94a3b8', fontWeight: 700, letterSpacing: 1 }}>TELE</span>
-              </div>
+            {/* ── RIGHT WING (31%): TWIN ENGINE TELEGRAPHS + RPM & RUDDER ANALOG DIALS ── */}
+            <div style={{ width: '31%', height: '100%', background: 'linear-gradient(180deg, #0a1420 0%, #0d1826 100%)', borderLeft: '2px solid #2a3d55', marginLeft: 'auto', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '10px 14px', boxSizing: 'border-box', pointerEvents: 'auto' }}>
 
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', flex: 1, gap: 8, padding: '0 10px' }}>
-                
-                {/* GYRO COMPASS */}
-                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, height: '100%' }}>
-                  <div style={{
-                    position: 'relative',
-                    height: '100%',
-                    aspectRatio: '1 / 1',
-                    borderRadius: '50%',
-                    background: '#0d1420',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    border: '4px solid #1e293b',
-                    boxShadow: 'inset 0 4px 10px rgba(0,0,0,0.8), 0 0 10px rgba(0,0,0,0.4)',
-                    flexShrink: 0
-                  }}>
-                    {/* Fixed red lubber line */}
-                    <div style={{ position: 'absolute', top: -3, left: '50%', transform: 'translateX(-50%)', width: 0, height: 0, borderLeft: '4px solid transparent', borderRight: '4px solid transparent', borderTop: '6px solid #ef4444', zIndex: 10 }} />
-                    
-                    {/* Rotating Compass Rose */}
-                    <div style={{
-                      width: '85%',
-                      height: '85%',
-                      borderRadius: '50%',
-                      background: '#1e293b',
-                      transform: `rotate(${hud.headingDeg}deg)`,
-                      transition: 'transform 0.1s linear',
-                      position: 'relative',
-                      boxShadow: '0 0 8px rgba(0,0,0,0.5)',
-                      border: '1px solid #334155'
-                    }}>
-                      <div style={{ position: 'absolute', top: 2, left: '50%', transform: 'translateX(-50%)', color: '#ef4444', fontSize: 10, fontWeight: 'bold', fontFamily: 'sans-serif' }}>N</div>
-                      <div style={{ position: 'absolute', bottom: 2, left: '50%', transform: 'translateX(-50%)', color: '#f8fafc', fontSize: 10, fontWeight: 'bold', fontFamily: 'sans-serif' }}>S</div>
-                      <div style={{ position: 'absolute', right: 4, top: '50%', transform: 'translateY(-50%)', color: '#f8fafc', fontSize: 10, fontWeight: 'bold', fontFamily: 'sans-serif' }}>E</div>
-                      <div style={{ position: 'absolute', left: 4, top: '50%', transform: 'translateY(-50%)', color: '#f8fafc', fontSize: 10, fontWeight: 'bold', fontFamily: 'sans-serif' }}>W</div>
-                      <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', width: 4, height: 4, borderRadius: '50%', background: '#64748b' }} />
-                    </div>
-                  </div>
-                  {/* High-contrast digital heading readout below the bezel */}
-                  <div style={{ fontFamily: "'Space Mono', monospace", fontSize: 10, color: '#38bdf8', fontWeight: 700, background: '#050811', padding: '2px 6px', borderRadius: 4, border: '1px solid #1e293b' }}>
-                    {hud.headingDeg.toString().padStart(3,'0')}°
-                  </div>
+              {/* INTERACTIVE TWIN ENGINE TELEGRAPHS */}
+              <div
+                style={{
+                  flex: 1.25,
+                  height: '100%',
+                  background: '#070e18',
+                  border: activeTourId === 'telegraph' ? '2px solid #38bdf8' : '1px solid #1e293b',
+                  boxShadow: activeTourId === 'telegraph' ? '0 0 24px rgba(56, 189, 248, 0.75)' : 'none',
+                  borderRadius: 10,
+                  padding: '8px 10px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                  transition: 'all 0.2s ease'
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8, color: '#38bdf8', fontWeight: 700 }}>ENGINE TELEGRAPHS</span>
+                  <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 8, color: hud.throttle > 0 ? '#2ecc71' : hud.throttle < 0 ? '#ef4444' : '#64748b', fontWeight: 700 }}>
+                    {hud.throttle > 0 ? `AHEAD ${hud.throttle}%` : hud.throttle < 0 ? `ASTERN ${Math.abs(hud.throttle)}%` : 'STOP'}
+                  </span>
                 </div>
 
-                {/* TWIN ENGINE TELEGRAPHS */}
-                <div style={{ display: 'flex', gap: 7, alignItems: 'flex-end', flexShrink: 0, height: '100%' }}>
-                  {[0, 1].map(i => (
-                    <div key={i} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3, height: '100%' }}>
-                      <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 7, color: '#475569', fontWeight: 700 }}>{i === 0 ? 'P' : 'S'}</span>
-                      <div style={{ width: 22, flex: 1, background: 'linear-gradient(180deg, #1e293b 0%, #0d1826 100%)', borderRadius: 7, border: '2px solid #334155', position: 'relative', display: 'flex', justifyContent: 'center', boxShadow: 'inset 0 2px 8px rgba(0,0,0,0.6)' }}>
-                        {[-1, 0, 1].map(tick => (
-                          <div key={tick} style={{ position: 'absolute', left: 2, right: 2, height: 1, background: 'rgba(255,255,255,0.1)', top: `${50 + tick * 30}%` }} />
-                        ))}
-                        <div style={{ width: 10, height: '60%', background: 'linear-gradient(180deg, #facc15 0%, #d97706 100%)', position: 'absolute', bottom: '10%', borderRadius: 4, transformOrigin: 'bottom center', transform: `rotateX(${-hud.throttle * 1.8}deg)`, transition: 'transform 0.15s ease', boxShadow: '0 2px 6px rgba(0,0,0,0.5)' }}>
-                          <div style={{ width: 20, height: 20, background: '#111827', borderRadius: '50%', position: 'absolute', top: -9, left: -5, boxShadow: '0 3px 6px rgba(0,0,0,0.6)', border: '1px solid #374151' }} />
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flex: 1, paddingTop: 4 }}>
+                  <div
+                    onMouseDown={(e) => {
+                      telegraphDraggingRef.current = true;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const ratio = 1 - (e.clientY - rect.top) / rect.height;
+                      setTelegraphLevel(Math.round(ratio * 125 - 25));
+                    }}
+                    onMouseMove={(e) => {
+                      if (!telegraphDraggingRef.current) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const ratio = 1 - (e.clientY - rect.top) / rect.height;
+                      setTelegraphLevel(Math.round(ratio * 125 - 25));
+                    }}
+                    onMouseUp={() => { telegraphDraggingRef.current = false; }}
+                    onMouseLeave={() => { telegraphDraggingRef.current = false; }}
+                    title="Drag Levers Up/Down or Use [W] / [S] / [SPACE]"
+                    style={{ display: 'flex', gap: 10, height: '100%', alignItems: 'center', cursor: 'ns-resize', padding: '0 4px' }}
+                  >
+                    {['PORT', 'STBD'].map((sideLabel) => {
+                      const leverPct = Math.max(0, Math.min(100, ((hud.throttle + 25) / 125) * 100));
+                      return (
+                        <div key={sideLabel} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', height: '100%', gap: 2 }}>
+                          <span style={{ fontFamily: "'Space Mono', monospace", fontSize: 7, color: '#64748b', fontWeight: 700 }}>{sideLabel}</span>
+                          <div style={{ position: 'relative', width: 22, flex: 1, background: '#0f172a', border: '1px solid #334155', borderRadius: 6, display: 'flex', justifyContent: 'center' }}>
+                            <div style={{ position: 'absolute', bottom: '20%', left: 0, right: 0, height: 1.5, background: '#ef4444', opacity: 0.7 }} />
+                            <div
+                              style={{
+                                position: 'absolute',
+                                bottom: `calc(${leverPct}% - 9px)`,
+                                width: 28,
+                                height: 18,
+                                borderRadius: 4,
+                                background: 'linear-gradient(180deg, #facc15 0%, #ca8a04 100%)',
+                                border: '1px solid #fef08a',
+                                boxShadow: '0 2px 6px rgba(0,0,0,0.8)',
+                                transition: telegraphDraggingRef.current ? 'none' : 'bottom 0.1s linear'
+                              }}
+                            />
+                          </div>
                         </div>
-                      </div>
-                    </div>
-                  ))}
+                      );
+                    })}
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: 1 }}>
+                    {[
+                      { label: 'FULL AHEAD', pct: 100, col: '#2ecc71' },
+                      { label: 'HALF AHEAD', pct: 50, col: '#38bdf8' },
+                      { label: 'ALL STOP', pct: 0, col: '#facc15' },
+                      { label: 'ASTERN', pct: -20, col: '#ef4444' }
+                    ].map((ord) => (
+                      <button
+                        key={ord.label}
+                        type="button"
+                        onClick={() => setTelegraphLevel(ord.pct)}
+                        style={{
+                          padding: '3px 6px',
+                          borderRadius: 4,
+                          border: '1px solid rgba(255,255,255,0.1)',
+                          background: '#0f172a',
+                          color: ord.col,
+                          fontFamily: "'Space Mono', monospace",
+                          fontSize: 7.5,
+                          fontWeight: 700,
+                          textAlign: 'left',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        {ord.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
-              
-              {/* throttle readout */}
-              <div style={{ width: '100%', textAlign: 'center', fontFamily: "'Space Mono', monospace", fontSize: 8, color: hud.throttle > 0 ? '#2ecc71' : hud.throttle < 0 ? '#ef4444' : '#475569', fontWeight: 700, letterSpacing: 0.5 }}>
-                {hud.throttle > 0 ? `AHEAD ${Math.round(hud.throttle)}%` : hud.throttle < 0 ? `ASTERN ${Math.round(Math.abs(hud.throttle))}%` : 'STOP'}
-              </div>
-            </div>
 
+              {/* STACKED ANALOG ENGINE RPM & RUDDER ANGLE DIALS */}
+              <div
+                style={{
+                  width: 98,
+                  height: '100%',
+                  background: '#070e18',
+                  border: activeTourId === 'dials' ? '2px solid #38bdf8' : '1px solid #1e293b',
+                  boxShadow: activeTourId === 'dials' ? '0 0 24px rgba(56, 189, 248, 0.75)' : 'none',
+                  borderRadius: 10,
+                  padding: '6px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'space-around',
+                  transition: 'all 0.2s ease'
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                  <div style={{ position: 'relative', width: 58, height: 58, borderRadius: '50%', background: 'radial-gradient(circle, #111827 55%, #050811 100%)', border: '2px solid #334155', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <span style={{ position: 'absolute', top: 4, fontSize: 6.5, fontFamily: "'Space Mono', monospace", color: '#94a3b8' }}>RPM</span>
+                    <span style={{ position: 'absolute', bottom: 6, fontSize: 8.5, fontFamily: "'Space Mono', monospace", color: '#38bdf8', fontWeight: 700 }}>{hud.rpm}</span>
+                    <div
+                      style={{
+                        position: 'absolute',
+                        bottom: '50%',
+                        left: 'calc(50% - 1px)',
+                        width: 2,
+                        height: 21,
+                        background: '#ef4444',
+                        transformOrigin: 'bottom center',
+                        transform: `rotate(${rpmNeedleAngle}deg)`,
+                        transition: 'transform 0.12s ease'
+                      }}
+                    />
+                    <div style={{ width: 6, height: 6, borderRadius: '50%', background: '#cbd5e1', zIndex: 2 }} />
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                  <div style={{ position: 'relative', width: 58, height: 58, borderRadius: '50%', background: 'radial-gradient(circle, #111827 55%, #050811 100%)', border: '2px solid #334155', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <span style={{ position: 'absolute', top: 4, fontSize: 6.5, fontFamily: "'Space Mono', monospace", color: '#94a3b8' }}>RUD</span>
+                    <span style={{ position: 'absolute', left: 5, fontSize: 7, fontFamily: "'Space Mono', monospace", color: '#2ecc71', fontWeight: 700 }}>P</span>
+                    <span style={{ position: 'absolute', right: 5, fontSize: 7, fontFamily: "'Space Mono', monospace", color: '#facc15', fontWeight: 700 }}>S</span>
+                    <span style={{ position: 'absolute', bottom: 5, fontSize: 8, fontFamily: "'Space Mono', monospace", color: '#f8fafc', fontWeight: 700 }}>{Math.abs(hud.rudder)}°</span>
+                    <div
+                      style={{
+                        position: 'absolute',
+                        bottom: '50%',
+                        left: 'calc(50% - 1px)',
+                        width: 2,
+                        height: 21,
+                        background: '#38bdf8',
+                        transformOrigin: 'bottom center',
+                        transform: `rotate(${rudderNeedleAngle}deg)`,
+                        transition: 'transform 0.1s linear'
+                      }}
+                    />
+                    <div style={{ width: 6, height: 6, borderRadius: '50%', background: '#cbd5e1', zIndex: 2 }} />
+                  </div>
+                </div>
+              </div>
+
+            </div>
           </div>
         </div>
       )}
@@ -1325,11 +1581,27 @@ const ManualVesselSimContent = ({
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <button
             type="button"
-            onClick={() => { const next = !showControls; setShowControls(next); if (next) triggerControlsAutoFade(); }}
-            title="Toggle Bridge Controls"
-            style={{ width: 36, height: 36, borderRadius: 10, background: showControls ? 'rgba(56, 189, 248, 0.2)' : 'rgba(10, 14, 23, 0.85)', backdropFilter: 'blur(14px)', border: `1px solid ${showControls ? '#38bdf8' : 'rgba(255, 255, 255, 0.08)'}`, color: showControls ? '#38bdf8' : '#cbd5e1', fontFamily: "'Space Mono', monospace", fontSize: 13, fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s ease' }}
+            onClick={() => (walkthroughStep !== null ? setWalkthroughStep(null) : startWalkthrough())}
+            title="Bridge Controls Walkthrough"
+            style={{
+              height: 36,
+              padding: '0 12px',
+              borderRadius: 10,
+              background: walkthroughStep !== null ? '#38bdf8' : 'rgba(10, 14, 23, 0.88)',
+              backdropFilter: 'blur(14px)',
+              border: '1px solid rgba(56, 189, 248, 0.45)',
+              color: walkthroughStep !== null ? '#060a13' : '#38bdf8',
+              fontFamily: "'Space Mono', monospace",
+              fontSize: 11,
+              fontWeight: 700,
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              transition: 'all 0.2s ease'
+            }}
           >
-            [?]
+            [?] GUIDE
           </button>
           <button
             type="button"
@@ -1380,17 +1652,118 @@ const ManualVesselSimContent = ({
           </div>
         )}
 
-        <div onMouseEnter={() => { if (controlsFadeTimerRef.current) clearTimeout(controlsFadeTimerRef.current); }} onMouseLeave={triggerControlsAutoFade}
-             style={{ background: 'rgba(10, 14, 23, 0.85)', backdropFilter: 'blur(14px)', border: '1px solid rgba(255, 255, 255, 0.08)', borderRadius: 12, padding: '12px 16px', color: '#cbd5e1', fontSize: 11, lineHeight: 1.75, width: 220, opacity: showControls ? 1 : 0, transform: showControls ? 'translateY(0)' : 'translateY(-8px)', pointerEvents: showControls ? 'auto' : 'none', transition: 'opacity 0.35s ease, transform 0.35s ease' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: '#fff', fontWeight: 700, marginBottom: 4, fontSize: 11 }}>
-            <span>HELM CONTROLS</span>
-            <span style={{ fontSize: 9, color: '#64748b', fontFamily: "'Space Mono', monospace" }}>HIDE</span>
+        {walkthroughStep !== null && (
+          <div
+            style={{
+              width: 340,
+              background: 'rgba(10, 16, 28, 0.95)',
+              backdropFilter: 'blur(16px)',
+              border: '1px solid #38bdf8',
+              boxShadow: '0 18px 45px rgba(0, 0, 0, 0.75), 0 0 20px rgba(56, 189, 248, 0.25)',
+              borderRadius: 14,
+              padding: '16px 18px',
+              color: '#f8fafc',
+              marginTop: 4
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+              <span
+                style={{
+                  fontFamily: "'Space Mono', monospace",
+                  fontSize: 10,
+                  fontWeight: 700,
+                  padding: '4px 10px',
+                  borderRadius: 6,
+                  border: '1px solid rgba(56, 189, 248, 0.45)',
+                  background: 'rgba(56, 189, 248, 0.12)',
+                  color: '#38bdf8'
+                }}
+              >
+                STEP {walkthroughStep + 1} OF {WALKTHROUGH_STEPS.length} // WALKTHROUGH
+              </span>
+              <button
+                type="button"
+                onClick={() => setWalkthroughStep(null)}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: '#94a3b8',
+                  fontFamily: "'Space Mono', monospace",
+                  fontSize: 10.5,
+                  cursor: 'pointer'
+                }}
+              >
+                [× Skip Tour]
+              </button>
+            </div>
+
+            <h4 style={{ margin: '0 0 6px 0', fontSize: 15, fontWeight: 700, color: '#ffffff' }}>
+              {WALKTHROUGH_STEPS[walkthroughStep].title}
+            </h4>
+            <p style={{ margin: '0 0 14px 0', fontSize: 12, lineHeight: 1.55, color: '#cbd5e1' }}>
+              {WALKTHROUGH_STEPS[walkthroughStep].desc}
+            </p>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 12, borderTop: '1px solid rgba(255,255,255,0.1)' }}>
+              <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                {WALKTHROUGH_STEPS.map((st, i) => (
+                  <span
+                    key={st.id}
+                    style={{
+                      width: i === walkthroughStep ? 18 : 6,
+                      height: 6,
+                      borderRadius: 999,
+                      background: i === walkthroughStep ? '#38bdf8' : 'rgba(148, 163, 184, 0.35)',
+                      transition: 'all 0.2s ease'
+                    }}
+                  />
+                ))}
+              </div>
+
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  disabled={walkthroughStep === 0}
+                  onClick={() => setWalkthroughStep((s) => Math.max(0, s - 1))}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: 7,
+                    border: '1px solid rgba(255,255,255,0.14)',
+                    background: 'rgba(255,255,255,0.04)',
+                    color: walkthroughStep === 0 ? '#475569' : '#cbd5e1',
+                    fontFamily: "'Space Mono', monospace",
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: walkthroughStep === 0 ? 'not-allowed' : 'pointer'
+                  }}
+                >
+                  [← Prev]
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    walkthroughStep + 1 < WALKTHROUGH_STEPS.length
+                      ? setWalkthroughStep((s) => s + 1)
+                      : setWalkthroughStep(null)
+                  }
+                  style={{
+                    padding: '6px 14px',
+                    borderRadius: 7,
+                    border: 'none',
+                    background: '#38bdf8',
+                    color: '#060a13',
+                    fontFamily: "'Space Mono', monospace",
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  {walkthroughStep + 1 < WALKTHROUGH_STEPS.length ? '[Next →]' : '[Finish ✓]'}
+                </button>
+              </div>
+            </div>
           </div>
-          <div><strong style={{ color: '#38bdf8', fontFamily: "'Space Mono', monospace" }}>[W / S]</strong> Engine Telegraph</div>
-          <div><strong style={{ color: '#38bdf8', fontFamily: "'Space Mono', monospace" }}>[A / D]</strong> Rudder Port/Stbd</div>
-          <div><strong style={{ color: '#ef4444', fontFamily: "'Space Mono', monospace" }}>[SPACE]</strong> Astern / Brakes</div>
-          <div><strong style={{ color: '#38bdf8', fontFamily: "'Space Mono', monospace" }}>[R-CLICK]</strong> 360° Orbit Camera</div>
-        </div>
+        )}
       </div>
 
       {/* FLOATING DASHBOARD CLUSTER (MODES 1, 3, 4) */}

@@ -536,18 +536,6 @@ const PortTerminal3D = ({
     targetContainerGroup.position.set(0, 3.2, 32);
     scene.add(targetContainerGroup);
 
-    // Perishable = White Reefer (0xf8fafc), Electronics = Deep Navy (0x1e3a8a), Raw Materials = Emerald Green (0x059669)
-    const containerPrimaryHex = isPerishable
-      ? 0xf8fafc
-      : isElectronics
-      ? 0x1e3a8a
-      : 0x059669;
-    const containerStripeHex = isPerishable
-      ? 0x38bdf8
-      : isElectronics
-      ? 0x60a5fa
-      : 0xfacc15;
-
     const activeContainerMat = new THREE.MeshLambertMaterial({
       color: firstLift.primaryHex
     });

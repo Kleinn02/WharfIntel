@@ -5,6 +5,7 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import './Simulation.css';
 import AssessmentModal from './AssessmentModal';
+import VesselAssessmentSim from './VesselAssessmentSim';
 import VesselHelm3D from './VesselHelm3D'; // 🔥 NEW: 3D Boat Physics Simulator
 import TruckHaul3D from './TruckHaul3D'; // 🔥 NEW: 3D Inland Truck Simulator
 import PortFlowModal from './PortFlowModal'; // 🎫 Phase B: PCS/TOS 5-Ticket Clearance Workflow
@@ -253,6 +254,9 @@ const Simulation = () => {
   const [isAutoFollow, setIsAutoFollow] = useState(false); // 🔥 AUTO Camera State
   const [isDispatchPopoverOpen, setIsDispatchPopoverOpen] = useState(false);
   const [activeScenario, setActiveScenario] = useState(null);
+  const [scenariosList, setScenariosList] = useState([]);
+  const [selectedScenarioId, setSelectedScenarioId] = useState(null);
+  const [instructorEvalScenario, setInstructorEvalScenario] = useState(null);
   const dispatchPopoverRef = useRef(null);
   const [fleetFilter, setFleetFilter] = useState('ALL'); // 🔥 FIX: The missing filter state!
   const [showBoosters, setShowBoosters] = useState(false);
@@ -261,8 +265,6 @@ const Simulation = () => {
     heap_array: [],
     ranked_queue: []
   });
-  const [isTosMonitorOpen, setIsTosMonitorOpen] = useState(true);
-  const [dispatchMode, setDispatchMode] = useState('HEAP'); // 🔥 OBJECTIVE 1: Dispatch Mode State
   const [isTosConsoleExpanded, setIsTosConsoleExpanded] = useState(true);
   const [selectedBatchDest, setSelectedBatchDest] = useState(null);
 
@@ -297,24 +299,11 @@ const Simulation = () => {
     }
   }, [isAutoFollow]);
 
-  // Live 1-second local countdown for consolidation cut-off timers on the Command Map
+  // Live 1-second clock for consolidation card status updates on the Command Map
   const [consolidationNowMs, setConsolidationNowMs] = useState(() => Date.now());
   useEffect(() => {
     const cTimer = setInterval(() => {
       setConsolidationNowMs(Date.now());
-      
-      // 🔥 OBJECTIVE 1: Sync Min-Heap HUD timers locally for real-time smoothness
-      setTerminalQueueData(prev => {
-        if (!prev || !prev.ranked_queue || prev.ranked_queue.length === 0) return prev;
-        return {
-          ...prev,
-          ranked_queue: prev.ranked_queue.map(item => ({
-            ...item,
-            wait_seconds: (item.wait_seconds || 0) + 1,
-            cutoff_remaining_sec: Math.max(0, (item.cutoff_remaining_sec || 0) - 1)
-          }))
-        };
-      });
     }, 1000);
     return () => clearInterval(cTimer);
   }, []);
@@ -384,8 +373,21 @@ const Simulation = () => {
       }
 
       // 🔥 DETECT TACTICAL DEPLOYMENT
-      if (data.event === 'SYNC_SCENARIO') {
-        setActiveScenario(data.scenario);
+      if (data.event === 'SYNC_SCENARIO' && data.scenario) {
+        const incomingId = data.scenario.id || `SCN-${Date.now()}`;
+        const normalizedIncoming = {
+          ...data.scenario,
+          id: incomingId,
+          status: 'new'
+        };
+        setActiveScenario(normalizedIncoming);
+        setScenariosList((prev) => {
+          const withoutDup = prev
+            .filter((item) => item.id !== incomingId && item.name !== normalizedIncoming.name)
+            .map((item) => (item.status === 'new' ? { ...item, status: 'ongoing' } : item));
+          return [normalizedIncoming, ...withoutDup];
+        });
+        setSelectedScenarioId(incomingId);
         addTerminalLog("> TACTICAL ALERT: New mission scenario deployed by instructor.", 'highlight');
         setIsDispatchPopoverOpen(true);
       }
@@ -405,15 +407,9 @@ const Simulation = () => {
       }
       if (data.event === 'HEAP_REORDERED') {
         addTerminalLog(
-          `> MIN-HEAP SIFT-UP: ${data.promoted_ship_id} (${data.promoted_cargo} • ${data.promoted_score} PTS) promoted to Root #1 ahead of ${data.displaced_ship_id}.`,
+          `> CUSTOMS TOS: ${data.promoted_ship_id} (${data.promoted_cargo}) prioritized in 3D Clearance Queue.`,
           'warning'
         );
-        setNotification({
-          title: 'MIN-HEAP PRIORITY PREEMPTION',
-          message: `${data.promoted_ship_id} (${data.promoted_cargo}) promoted to Root #1 (${data.promoted_score} pts) ahead of ${data.displaced_ship_id}.`,
-          type: 'warning'
-        });
-        setIsTosMonitorOpen(true);
         fetchTerminalQueue();
         fetchGameState();
       }
@@ -486,18 +482,20 @@ const Simulation = () => {
     const candidates = sameDestAtPort.length > 0 ? sameDestAtPort : [anchorShip];
     const rankedList = terminalQueueData.ranked_queue || [];
 
-    return [...candidates].sort((a, b) => {
-      if (a.status === 'Loading' && b.status !== 'Loading') return -1;
-      if (b.status === 'Loading' && a.status !== 'Loading') return 1;
+    return [...candidates]
+      .sort((a, b) => {
+        if (a.status === 'Loading' && b.status !== 'Loading') return -1;
+        if (b.status === 'Loading' && a.status !== 'Loading') return 1;
 
-      const idxA = rankedList.findIndex((q) => q.ship_id === a.id);
-      const idxB = rankedList.findIndex((q) => q.ship_id === b.id);
-      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
-      if (idxA !== -1) return -1;
-      if (idxB !== -1) return 1;
+        const idxA = rankedList.findIndex((q) => q.ship_id === a.id);
+        const idxB = rankedList.findIndex((q) => q.ship_id === b.id);
+        if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+        if (idxA !== -1) return -1;
+        if (idxB !== -1) return 1;
 
-      return a.rawId - b.rawId;
-    });
+        return a.rawId - b.rawId;
+      })
+      .slice(0, 3);
   };
 
   // 🔥 UNIVERSAL 3D LAUNCHER (Explicit Pipeline Stage State Machine)
@@ -583,22 +581,68 @@ const Simulation = () => {
     }
   };
 
-  // 🔥 OBJECTIVE 2: Global Express Dispatch (All Queued/Loading)
-  const handleGlobalExpressDispatch = async () => {
-    const eligibleShipments = activeExports.filter(s => ['Queued', 'Loading'].includes(s.status) && s.commander === userId);
-    if (eligibleShipments.length === 0) {
+  // Target-Specific & Destination-Isolated Express Dispatch / Berth Sail Handler
+  const handleGlobalExpressDispatch = async (explicitTargetDest = null) => {
+    const portStaged = activeExports.filter(s => ['Queued', 'Loading'].includes(s.status) && s.commander === userId);
+    if (portStaged.length === 0) {
       setNotification({ title: 'NO ELIGIBLE SHIPMENTS', message: 'No queued or loading shipments found for express dispatch.', type: 'warning' });
       return;
     }
 
+    const myBerthLoading = portStaged.find(s => s.status === 'Loading');
+    const myHighestQueued = terminalQueueData.ranked_queue?.find(q => q.commander === userId)?.destination;
+    const targetDest = explicitTargetDest || myBerthLoading?.destination || myHighestQueued || portStaged[0].destination;
+
+    // Cap at 3 slots per vessel manifest; prioritize already-Loading berth members first
+    const eligibleShipments = portStaged
+      .filter(s => s.destination === targetDest)
+      .sort((a, b) => (a.status === 'Loading' ? -1 : 1) - (b.status === 'Loading' ? -1 : 1))
+      .slice(0, 3);
+
+    if (eligibleShipments.length === 0) {
+      setNotification({
+        title: 'BERTH BUSY',
+        message: `Berth 02 is currently occupied by another vessel. ${targetDest} remains staged in queue.`,
+        type: 'warning'
+      });
+      return;
+    }
+
     try {
-      const computedOffsets = {};
+      // 1. Ensure Queued cohort members are promoted if Berth 02 is available
       for (const shipObj of eligibleShipments) {
         if (shipObj.status === 'Queued') {
-          await fetch(`${API_BASE}/ticketing/${shipObj.rawId}/skip_cutoff?dispatch_mode=${dispatchMode}`, { method: 'POST' });
+          await fetch(`${API_BASE}/ticketing/${shipObj.rawId}/skip_cutoff`, { method: 'POST' });
         }
-        await fetch(`${API_BASE}/ticketing/${shipObj.rawId}/release_berth`, { method: 'POST' });
+      }
 
+      // 2. Verify whether this batch actually holds Berth 02 before sailing
+      const checkRes = await fetch(`${API_BASE}/ticketing/terminal_queue`);
+      const checkData = checkRes.ok ? await checkRes.json() : null;
+      const berthHoldingIds = new Set(checkData?.active_berth?.ship_ids || []);
+      const readyToSail = eligibleShipments.filter(
+        s => berthHoldingIds.size === 0 || berthHoldingIds.has(s.id)
+      );
+
+      if (readyToSail.length === 0) {
+        setNotification({
+          title: 'BERTH 02 BUSY',
+          message: `Berth 02 is occupied by another vessel. Complete 3D Clearance or wait for Berth 02 rotation.`,
+          type: 'warning'
+        });
+        await fetchTerminalQueue();
+        await fetchGameState();
+        return;
+      }
+
+      // 3. Atomic batch berth release via lead shipment
+      await fetch(
+        `${API_BASE}/ticketing/${readyToSail[0].rawId}/release_berth?release_batch=true`,
+        { method: 'POST' }
+      );
+
+      const computedOffsets = {};
+      for (const shipObj of readyToSail) {
         const wps = shipObj.waypoints || [];
         const totalSegs = Math.max(wps.length - 1, 1);
         const portIdx = wps.findIndex(
@@ -626,12 +670,15 @@ const Simulation = () => {
         return s;
       }));
 
-      addTerminalLog(`> GLOBAL EXPRESS DISPATCH: ${eligibleShipments.length} consignments bypassed terminal and launched to ocean.`, 'highlight');
+      addTerminalLog(
+        `> VESSEL DEPARTED: ${readyToSail.length} consignment(s) bound for ${targetDest} cleared Berth 02 and entered open ocean.`,
+        'highlight'
+      );
       
       await fetchTerminalQueue();
       await fetchGameState();
     } catch (err) {
-      console.error("Global express dispatch failed.", err);
+      console.error("Express dispatch failed.", err);
     }
   };
 
@@ -717,8 +764,16 @@ const Simulation = () => {
     return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
   };
 
-  const calculatePhase = (progress) => {
-    if (progress < 0.20) return { type: 'truck', label: 'Origin Hub (Truck)', step: 1 };
+  const getGateInProgress = (waypoints = []) => {
+    const totalSegments = Math.max(waypoints.length - 1, 1);
+    const epzIdx = waypoints.findIndex(
+      wp => Math.abs(wp[0] - 7.290) < 0.015 && Math.abs(wp[1] - 125.711) < 0.015
+    );
+    return epzIdx > 0 ? epzIdx / totalSegments : 0.20;
+  };
+
+  const calculatePhase = (progress, gateInThreshold = 0.20) => {
+    if (progress < gateInThreshold) return { type: 'truck', label: 'Origin Hub (Truck)', step: 1 };
     if (progress < 0.85) return { type: 'vessel', label: 'Ocean Transit (Vessel)', step: 2 };
     if (progress < 1.0) return { type: 'truck', label: 'Out for Delivery (Truck)', step: 3 };
     return { type: 'truck', label: 'Delivered', step: 4 };
@@ -729,6 +784,7 @@ const Simulation = () => {
     const elapsed = shipPersonalTime - ship.startTime;
     const waypoints = ship.waypoints || [];
     const totalSegments = Math.max(waypoints.length - 1, 1);
+    const gateInThreshold = getGateInProgress(waypoints);
     
     let progress = Math.min(elapsed / ship.duration, 1);
     
@@ -768,7 +824,7 @@ const Simulation = () => {
 
     let currentPhase = { type: 'vessel', label: 'Ocean Transit (Vessel)', step: 2 };
     
-    if (progress < 0.20) {
+    if (progress < gateInThreshold) {
       currentPhase = { type: 'truck', label: 'Origin Hub (Truck)', step: 1 };
     }
 
@@ -783,16 +839,12 @@ const Simulation = () => {
     };
   };
 
-  // --- API & DATA FETCHING ---
-  const fetchTerminalQueue = async (overrideMode) => {
-    const modeToUse = overrideMode || dispatchMode;
+  // --- API & DATA FETCHING (Read-only berth/batch status for 2D map; heap managed in 3D PortFlowModal) ---
+  const fetchTerminalQueue = async () => {
     try {
-      const qRes = await fetch(`${API_BASE}/ticketing/terminal_queue?dispatch_mode=${modeToUse}`);
+      const qRes = await fetch(`${API_BASE}/ticketing/terminal_queue`);
       if (qRes.ok) {
         const qData = await qRes.json();
-        if (qData.dispatch_mode && !overrideMode) {
-          setDispatchMode(qData.dispatch_mode);
-        }
         setTerminalQueueData({
           active_berth: qData.active_berth || null,
           heap_array: qData.heap_array || [],
@@ -801,28 +853,6 @@ const Simulation = () => {
       }
     } catch (e) {
       console.error("Terminal queue fetch failed.", e);
-    }
-  };
-
-  // 🔥 OBJECTIVE 1: Toggle Mode Function
-  const toggleDispatchMode = async (e) => {
-    if (e) e.stopPropagation();
-    const nextMode = dispatchMode === 'HEAP' ? 'FIFO' : 'HEAP';
-    setDispatchMode(nextMode);
-    await fetchTerminalQueue(nextMode);
-  };
-
-  const handleSkipCutoff = async (rawId, shipLabel, e) => {
-    if (e) e.stopPropagation();
-    try {
-      const res = await fetch(`${API_BASE}/ticketing/${rawId}/skip_cutoff`, { method: 'POST' });
-      if (res.ok) {
-        addTerminalLog(`> TERMINAL TOS: Cut-off timer skipped for ${shipLabel}. Promoting root to Berth 02.`, 'highlight');
-        await fetchTerminalQueue();
-        await fetchGameState();
-      }
-    } catch (err) {
-      console.error("Skip cutoff failed.", err);
     }
   };
 
@@ -896,7 +926,7 @@ const Simulation = () => {
   useEffect(() => {
     fetchGameState();
     fetchTerminalQueue();
-    const qPoll = setInterval(fetchTerminalQueue, 4000);
+    const qPoll = setInterval(() => fetchTerminalQueue(), 4000);
     return () => clearInterval(qPoll);
   }, [userId]);
 
@@ -906,7 +936,29 @@ const Simulation = () => {
         const res = await fetch(`${API_BASE}/instructor/scenarios`);
         if (res.ok) {
           const data = await res.json();
-          setActiveScenario(data && data.name ? data : null);
+          const rawList = Array.isArray(data)
+            ? data
+            : Array.isArray(data?.scenarios)
+            ? data.scenarios
+            : data && data.name
+            ? [data]
+            : [];
+
+          const formatted = rawList
+            .filter((item) => item && item.name)
+            .map((item, idx) => ({
+              ...item,
+              id: item.id || `SCN-${idx + 1}`,
+              status: item.status || (idx === 0 ? 'new' : 'ongoing')
+            }));
+
+          setScenariosList(formatted);
+          if (formatted.length > 0) {
+            setActiveScenario(formatted[0]);
+            setSelectedScenarioId((prev) => prev || formatted[0].id);
+          } else {
+            setActiveScenario(null);
+          }
         }
       } catch (e) {
         setActiveScenario(null);
@@ -991,17 +1043,46 @@ const Simulation = () => {
         const totalSegments = Math.max((ship.waypoints?.length || 2) - 1, 1);
         const currentIdx = Math.floor(progress * totalSegments);
 
-        // Gate-In Auto-Trigger at 20% progress (also disengages Checkpoint Max Warp cleanly)
-        if (progress >= 0.20 && ship.status === 'Outbound') {
+        // Gate-In Auto-Trigger at exact Export Processing Zone waypoint progress (Mandatory 3D Customs Clearance)
+        const gateInThreshold = getGateInProgress(ship.waypoints || []);
+        if (progress >= gateInThreshold && ship.status === 'Outbound') {
+          const exactGateElapsed = ship.duration * gateInThreshold;
+          const pinnedOffset = exactGateElapsed - (Date.now() - ship.startTime);
+          localStorage.setItem(`offset_${ship.id}`, pinnedOffset.toString());
+          localStorage.setItem(`wharf_stage_${ship.id}`, 'PORTFLOW');
           changeShipSpeed(ship.id, 0);
-          setActiveExports(prev => prev.map(s => s.id === ship.id ? { ...s, status: 'Queued', currentSpeed: 0 } : s));
-          fetch(`${API_BASE}/ticketing/${ship.rawId}/gate_in`, { method: 'POST' });
-          addTerminalLog(`> TERMINAL TOS: Consignment ${ship.id} arrived at port gate. Checkpoint warp disengaged.`, 'highlight');
+
+          const gatedShip = {
+            ...ship,
+            status: 'Queued',
+            currentSpeed: 0,
+            timeOffset: pinnedOffset
+          };
+
+          setActiveExports(prev => prev.map(s => s.id === ship.id ? gatedShip : s));
+          fetch(`${API_BASE}/ticketing/${ship.rawId}/gate_in`, { method: 'POST' })
+            .then(() => fetchTerminalQueue())
+            .catch(() => {});
+
+          addTerminalLog(`> GATE-IN: Consignment ${ship.id} arrived at Export Processing Zone. Launching 3D Customs & TOS Clearance.`, 'highlight');
+
+          // Automatically launch mandatory 3D PortFlowModal if not already open
+          if (!portFlowEvent && !truckSimEvent && !craneSimEvent && !assessmentConfig) {
+            const sortedBatch = buildSortedPortBatch(gatedShip, { [ship.id]: gatedShip });
+            setPortFlowEvent({
+              batch: sortedBatch,
+              event: sortedBatch[0],
+              health: Number(ship.cargoHealth) || 100
+            });
+          }
           return;
         }
 
         if (ship.lastSegment !== currentIdx && progress < 1) {
-          changeShipSpeed(ship.id, 1); 
+          // Only step down single-segment Cruise Step (>1x and <1800x); let Checkpoint Warp (1800x) run to Gate-In/POD
+          if ((ship.currentSpeed || 1) > 1 && (ship.currentSpeed || 1) < 1800) {
+            changeShipSpeed(ship.id, 1);
+          }
           setActiveExports(prev => prev.map(s => s.id === ship.id ? { ...s, lastSegment: currentIdx } : s));
         }
       }
@@ -1188,10 +1269,11 @@ const Simulation = () => {
     DDP: "DDP Advisory: All-inclusive Door-to-Door forwarder coverage with pre-paid customs duties and full risk shield."
   };
 
-  // 🔥 PRIVACY FILTER: Only calculate fleet capacity based on YOUR ships
+  // 🔥 PRIVACY FILTER: Allow up to 6 active consignments (2 full 3-slot vessels or multi-destination batches)
+  const MAX_ACTIVE_FLEET = 6;
   const myShips = activeExports.filter(ship => ship.commander === userId);
   const activeShipCount = myShips.filter(exp => exp.status !== 'Arrived' && exp.status !== 'Failed').length;
-  const isFleetFull = activeShipCount >= 3;
+  const isFleetFull = activeShipCount >= MAX_ACTIVE_FLEET;
 
   const trackedShip = activeExports.find(s => s.id === selectedTrackingId) || myShips.find(s => s.status === 'Outbound') || activeExports[activeExports.length - 1];
   let trackedNav = null;
@@ -1206,14 +1288,15 @@ const Simulation = () => {
     port.toLowerCase().includes(destinationSearch.toLowerCase())
   );
 
-  // Group user's pre-departure / port-staged consignments by destination (strictly isolated per destination)
+  // Group user's pre-departure / port-staged consignments by destination (strictly isolated per destination, capped at 3/3)
   const consolidationBatches = React.useMemo(() => {
     const activeMine = activeExports.filter(s => {
       if (s.commander !== userId || s.status === 'Arrived' || s.status === 'Failed') return false;
       if (s.status === 'Queued' || s.status === 'Loading') return true;
       const elapsed = (Date.now() + (s.timeOffset || 0)) - s.startTime;
       const prog = s.duration > 0 ? elapsed / s.duration : 0;
-      return prog <= 0.20;
+      const gateThreshold = getGateInProgress(s.waypoints || []);
+      return prog <= gateThreshold;
     });
     const grouped = {};
     activeMine.forEach(s => {
@@ -1223,8 +1306,11 @@ const Simulation = () => {
     });
 
     return Object.entries(grouped)
-      .filter(([, list]) => list.length >= 1 && list.length <= 3)
-      .map(([dest, list]) => {
+      .filter(([, list]) => list.length >= 1)
+      .map(([dest, rawList]) => {
+        const list = [...rawList]
+          .sort((a, b) => (a.status === 'Loading' ? -1 : 1) - (b.status === 'Loading' ? -1 : 1) || a.rawId - b.rawId)
+          .slice(0, 3);
         const portStagedShips = list.filter(s => s.status === 'Queued' || s.status === 'Loading');
         const isAtCustomsGate = portStagedShips.length > 0;
         let earliestRemaining = null;
@@ -1263,19 +1349,15 @@ const Simulation = () => {
     setActivePanel('export');
   };
 
-  const handleSkipBatchCutoff = async (batchShipments) => {
-    // 🔥 OBJECTIVE 2: Consolidated Batch Launch Handshake
-    // Sort the batch shipments by priority so the true root gets promoted first
-    const sortedBatch = [...batchShipments].sort((a, b) => {
-      const rankA = terminalQueueData.ranked_queue?.find(q => q.ship_id === a.id)?.rank || 999;
-      const rankB = terminalQueueData.ranked_queue?.find(q => q.ship_id === b.id)?.rank || 999;
-      return rankA - rankB;
+  const handleOpenBatchClearance = (batchShipments) => {
+    if (!batchShipments || batchShipments.length === 0) return;
+    const sortedBatch = buildSortedPortBatch(batchShipments[0]);
+    const health = Number(sortedBatch[0]?.cargoHealth) || 100;
+    setPortFlowEvent({
+      batch: sortedBatch,
+      event: sortedBatch[0],
+      health
     });
-
-    for (const s of sortedBatch) {
-      await handleSkipCutoff(s.rawId, s.id);
-    }
-    await fetchTerminalQueue();
   };
 
   // --- RENDER ---
@@ -1363,7 +1445,7 @@ const Simulation = () => {
         <>
           <div className="tos-ops-console">
             <div className="tos-ops-header" onClick={() => setIsTosConsoleExpanded(!isTosConsoleExpanded)} style={{ cursor: 'pointer' }}>
-              <div>DAVAO PORT TOS <span className="sub">• CORE OPERATIONS CONSOLE</span></div>
+              <span>DAVAO PORT TOS <span className="sub">• CORE OPERATIONS CONSOLE</span></span>
               <ChevronDown size={14} style={{ transform: isTosConsoleExpanded ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.2s ease', color: 'var(--accent-blue)' }} />
             </div>
             
@@ -1400,17 +1482,34 @@ const Simulation = () => {
 
             <div className={`tos-ops-expandable ${isTosConsoleExpanded ? 'expanded' : 'collapsed'}`}>
               
-              {/* VESSEL CONSOLIDATION INTEGRATED (GATE-IN TRIGGERED & DESTINATION-ISOLATED) */}
+              {/* VESSEL CONSOLIDATION INTEGRATED (UNIFIED 3-CASE ENGINE) */}
               {consolidationBatches.length > 0 && (() => {
                 const activeBatch =
                   consolidationBatches.find(b => b.destination === selectedBatchDest) ||
                   consolidationBatches[0];
-                const hasTimer = activeBatch.isAtCustomsGate && typeof activeBatch.remainingSec === 'number';
+                const isBatchOnBerth = activeBatch.shipments.some(s => s.status === 'Loading');
+                const queuedOnlyInBatch = activeBatch.shipments.filter(s => s.status === 'Queued');
+                const hasTimer = !isBatchOnBerth && queuedOnlyInBatch.length > 0 && typeof activeBatch.remainingSec === 'number';
                 const mins = hasTimer ? Math.floor(activeBatch.remainingSec / 60).toString().padStart(2, '0') : '--';
                 const secs = hasTimer ? (activeBatch.remainingSec % 60).toString().padStart(2, '0') : '--';
                 const berthDest = terminalQueueData.active_berth?.destination;
                 const isBerthLockedToOtherDest = Boolean(berthDest && berthDest !== activeBatch.destination);
-                const isDispatchDisabled = !activeBatch.isAtCustomsGate || isBerthLockedToOtherDest;
+
+                // Plain-English live rule explanation for the student
+                let liveRuleExplanation = '';
+                if (isBatchOnBerth) {
+                  liveRuleExplanation = `Berth 02 locked to ${activeBatch.destination} (${activeBatch.portStagedCount}/${activeBatch.count} ready). Complete 3D Clearance or sail vessel.`;
+                } else if (isBerthLockedToOtherDest) {
+                  liveRuleExplanation = `Berth 02 busy with ${berthDest}. Open 3D Clearance to audit Min-Heap queue rank.`;
+                } else if (activeBatch.isAtCustomsGate) {
+                  liveRuleExplanation = `${activeBatch.portStagedCount}/${activeBatch.count} consignment(s) at Export Zone Gate — Open 3D Clearance to process TKT-01 to TKT-05.`;
+                } else if (activeBatch.count > 1) {
+                  liveRuleExplanation = `Consolidated ${activeBatch.count}/3 slots to ${activeBatch.destination} — sails together after 3D Customs Clearance.`;
+                } else {
+                  liveRuleExplanation = `Single destination manifest — add up to 2 more cargos to ${activeBatch.destination} or open 3D Clearance at Gate-In.`;
+                }
+
+                const isPrimaryDisabled = !activeBatch.isAtCustomsGate;
 
                 return (
                   <div className="tos-ops-consolidation">
@@ -1437,10 +1536,36 @@ const Simulation = () => {
                         ))}
                       </div>
                     )}
+
+                    <div
+                      style={{
+                        fontSize: '10px',
+                        color: '#94a3b8',
+                        background: 'rgba(15, 23, 42, 0.65)',
+                        borderLeft: '2px solid #38bdf8',
+                        padding: '4px 8px',
+                        marginBottom: '8px',
+                        borderRadius: '0 4px 4px 0'
+                      }}
+                    >
+                      {liveRuleExplanation}
+                    </div>
+
                     <div key={activeBatch.destination} className="consolidation-batch-inner">
                       <div className="consolidation-top">
                         <span className="consolidation-dest">BATCH: {activeBatch.destination.toUpperCase()}</span>
-                        {hasTimer ? (
+                        {isBatchOnBerth ? (
+                          <span
+                            className="consolidation-timer"
+                            style={{
+                              color: '#38bdf8',
+                              borderColor: 'rgba(56, 189, 248, 0.45)',
+                              background: 'rgba(56, 189, 248, 0.14)'
+                            }}
+                          >
+                            ON BERTH 02 • LOADING
+                          </span>
+                        ) : hasTimer ? (
                           <span className="consolidation-timer">Closes in {mins}:{secs}</span>
                         ) : (
                           <span
@@ -1463,143 +1588,44 @@ const Simulation = () => {
                         <button
                           type="button"
                           className="btn-add-cargo"
-                          disabled={activeBatch.count >= 3}
-                          style={{ opacity: activeBatch.count >= 3 ? 0.45 : 1, cursor: activeBatch.count >= 3 ? 'not-allowed' : 'pointer' }}
+                          disabled={activeBatch.count >= 3 || isBatchOnBerth}
+                          style={{
+                            opacity: activeBatch.count >= 3 || isBatchOnBerth ? 0.45 : 1,
+                            cursor: activeBatch.count >= 3 || isBatchOnBerth ? 'not-allowed' : 'pointer'
+                          }}
                           onClick={() => handleAddCargoToBatch(activeBatch.destination)}
                         >
-                          {activeBatch.count >= 3 ? '[MANIFEST FULL]' : '[+ ADD CARGO]'}
+                          {isBatchOnBerth ? '[BERTH LOCKED]' : activeBatch.count >= 3 ? '[MANIFEST FULL]' : '[+ ADD CARGO]'}
                         </button>
                         <button
                           type="button"
                           className="btn-dispatch-batch"
-                          disabled={isDispatchDisabled}
-                          title={
-                            !activeBatch.isAtCustomsGate
-                              ? 'Available once cargo arrives at Export Processing Zone (Customs Gate-In)'
-                              : isBerthLockedToOtherDest
-                              ? `Berth 02 locked to ${berthDest}`
-                              : 'Dispatch destination batch'
-                          }
-                          style={{ opacity: isDispatchDisabled ? 0.45 : 1, cursor: isDispatchDisabled ? 'not-allowed' : 'pointer' }}
-                          onClick={() => handleSkipBatchCutoff(activeBatch.shipments.filter(s => s.status === 'Queued' || s.status === 'Loading'))}
+                          disabled={isPrimaryDisabled}
+                          style={{
+                            opacity: isPrimaryDisabled ? 0.45 : 1,
+                            cursor: isPrimaryDisabled ? 'not-allowed' : 'pointer',
+                            borderColor: activeBatch.isAtCustomsGate ? '#38bdf8' : undefined,
+                            color: activeBatch.isAtCustomsGate ? '#38bdf8' : undefined
+                          }}
+                          onClick={() => {
+                            if (isBatchOnBerth) {
+                              handleGlobalExpressDispatch(activeBatch.destination);
+                            } else {
+                              handleOpenBatchClearance(activeBatch.shipments);
+                            }
+                          }}
                         >
-                          {!activeBatch.isAtCustomsGate
+                          {isBatchOnBerth
+                            ? '[SAIL VESSEL NOW]'
+                            : !activeBatch.isAtCustomsGate
                             ? '[AWAITING GATE-IN]'
-                            : isBerthLockedToOtherDest
-                            ? `[BERTH BUSY: ${berthDest.toUpperCase()}]`
-                            : '[DISPATCH BATCH]'}
+                            : '[OPEN 3D CLEARANCE]'}
                         </button>
                       </div>
                     </div>
                   </div>
                 );
               })()}
-
-              <div className="tos-ops-queue-mgr">
-                <div className="queue-mgr-title">QUEUE MANAGEMENT</div>
-                <div className="queue-mgr-controls">
-                  <div className="mode-toggles">
-                    <span className="mode-label">MODE:</span>
-                    <button className={`mode-btn ${dispatchMode === 'HEAP' ? 'active' : ''}`} onClick={(e) => { e.stopPropagation(); toggleDispatchMode(e); }}>[HEAP]</button>
-                    <button className={`mode-btn ${dispatchMode === 'FIFO' ? 'active' : ''}`} onClick={(e) => { e.stopPropagation(); toggleDispatchMode(e); }}>[FIFO]</button>
-                  </div>
-                  <button 
-                    className="express-dispatch-btn" 
-                    onClick={handleGlobalExpressDispatch}
-                    disabled={activeExports.filter(s => ['Queued', 'Loading'].includes(s.status) && s.commander === userId).length === 0}
-                  >
-                    <Zap size={12} fill="currentColor" /> [EXPRESS DISPATCH (ALL)]
-                  </button>
-                </div>
-              </div>
-
-              <div className="tos-ops-shipments">
-              <div className="shipments-header" onClick={() => setIsTosMonitorOpen(!isTosMonitorOpen)}>
-                <span className="shipments-title">QUEUED SHIPMENTS</span>
-                <ChevronDown size={14} style={{ transform: isTosMonitorOpen ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.2s ease', cursor: 'pointer' }} />
-              </div>
-              
-              {isTosMonitorOpen && (
-                <div className="shipments-list custom-scrollbar">
-                  
-                  {/* Active Berth Shipments */}
-                  {terminalQueueData.active_berth && (
-                    <div className="shipment-card loading">
-                      <div className="shipment-info">
-                        <div className="shipment-id">{terminalQueueData.active_berth.ship_id} • {terminalQueueData.active_berth.cargo_name}</div>
-                        <div className="shipment-status">BERTH 02 • LOADING</div>
-                        
-                        <div className="shipment-progress-row">
-                          <span className="progress-label">PROGRESS:</span>
-                          <div className="retro-progress-bar">
-                            {[...Array(10)].map((_, i) => (
-                              <div key={i} className={`segment ${i < 7 ? 'filled' : ''}`}></div>
-                            ))}
-                          </div>
-                          <span className="progress-pct">75%</span>
-                        </div>
-                      </div>
-                      <div className="shipment-actions">
-                        <button className="icon-btn"><Headphones size={14} /></button>
-                        <button className="icon-btn branch"><GitBranch size={14} /></button>
-                        <button className="icon-btn"><MessageSquare size={14} /></button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Queued Shipments */}
-                  {terminalQueueData.ranked_queue?.map(item => {
-                    const isMine = item.commander === userId;
-                    const progressVal = Math.min(100, Math.floor((item.wait_seconds || 0) / 10)); // Time-based demo progress
-                    const segmentsFilled = Math.floor(progressVal / 10);
-                    
-                    const berthDest = terminalQueueData.active_berth?.destination;
-                    const isIsolatedNextVessel = Boolean(berthDest && item.destination && berthDest !== item.destination);
-
-                    return (
-                      <div key={item.ship_id} className={`shipment-card queued ${isMine ? 'my-shipment' : ''}`}>
-                        <div className="shipment-info">
-                          <div className="shipment-id">{item.ship_id} • {item.cargo_name}</div>
-                          <div className="shipment-status">
-                            {item.rank === 1 ? '#1 ROOT' : `NODE ${item.heap_index}`} • {Number(item.score).toFixed(1)} PTS
-                            {item.destination ? ` • ${item.destination.toUpperCase()}` : ''}
-                            {isIsolatedNextVessel ? ' [NEXT VESSEL]' : ''}
-                          </div>
-                          
-                          <div className="shipment-progress-row">
-                            <span className="progress-label">PROGRESS:</span>
-                            <div className="retro-progress-bar">
-                              {[...Array(10)].map((_, i) => (
-                                <div key={i} className={`segment ${i < segmentsFilled ? 'filled' : ''}`}></div>
-                              ))}
-                            </div>
-                            <span className="progress-pct">{progressVal}%</span>
-                          </div>
-                        </div>
-                        <div className="shipment-actions">
-                          {isMine && item.cutoff_remaining_sec > 0 && !isIsolatedNextVessel ? (
-                            <button className="skip-cutoff-btn" onClick={(e) => handleSkipCutoff(item.raw_id, item.ship_id, e)}>
-                              SKIP TIMER
-                            </button>
-                          ) : (
-                            <>
-                              <button className="icon-btn"><Headphones size={14} /></button>
-                              <button className="icon-btn branch"><GitBranch size={14} /></button>
-                              <button className="icon-btn"><MessageSquare size={14} /></button>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                  
-                  {(!terminalQueueData.ranked_queue || terminalQueueData.ranked_queue.length === 0) && !terminalQueueData.active_berth && (
-                    <div className="empty-queue-msg">No active shipments in queue.</div>
-                  )}
-
-                </div>
-              )}
-            </div>
 
             </div> {/* END .tos-ops-expandable */}
           </div>
@@ -1650,90 +1676,187 @@ const Simulation = () => {
         </div>
       )}
 
-      {/* 📡 TACTICAL SCENARIO DISPATCH POPOVER */}
-      {isDispatchPopoverOpen && (
-        <div 
-          ref={dispatchPopoverRef}
-          className="sim-dispatch-popover" 
-          style={{ 
-            position: 'absolute',
-            top: '68px',
-            left: '68px',
-            zIndex: 1005,
-            width: '360px',
-            background: 'rgba(15, 23, 42, 0.94)',
-            border: '1px solid rgba(56, 189, 248, 0.35)',
-            backdropFilter: 'blur(14px)',
-            borderRadius: '10px',
-            boxShadow: '0 16px 36px rgba(0, 0, 0, 0.7)',
-            padding: '20px',
-            textAlign: 'left'
-          }} 
-        >
-          {!activeScenario ? (
-            <>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '14px' }}>
-                <Bell color="#94a3b8" size={20} />
-                <h3 style={{ margin: 0, color: '#94a3b8', fontSize: '15px', fontFamily: "'Space Mono', monospace" }}>
+      {/* 🎓 INSTRUCTOR VESSEL ASSESSMENT SIMULATOR */}
+      {instructorEvalScenario && (
+        <VesselAssessmentSim
+          scenario={instructorEvalScenario}
+          username={userId}
+          onExit={() => setInstructorEvalScenario(null)}
+        />
+      )}
+
+      {/* TACTICAL SCENARIO DISPATCH CENTER */}
+      {isDispatchPopoverOpen && (() => {
+        const availableScenarios = scenariosList.length > 0
+          ? scenariosList
+          : activeScenario
+          ? [{ ...activeScenario, id: activeScenario.id || 'SCN-1', status: 'new' }]
+          : [];
+        const selectedScenario =
+          availableScenarios.find((s) => s.id === selectedScenarioId) || availableScenarios[0] || null;
+
+        const resolveWeatherLabel = (weatherVal) => {
+          if (weatherVal === 'Cyclone Imminent' || weatherVal === 'Storm') return 'Cyclone';
+          if (weatherVal === 'Deteriorating' || weatherVal === 'Rough') return 'Rough';
+          return 'Calm';
+        };
+
+        return (
+          <div ref={dispatchPopoverRef} className="sim-dispatch-popover">
+            <div className="tdc-header">
+              <div className="tdc-title-wrapper">
+                <span className="tdc-signal-icon">
+                  <Radio size={18} />
+                </span>
+                <h2>TACTICAL DISPATCH CENTER</h2>
+              </div>
+              <button
+                className="tdc-close-btn"
+                type="button"
+                onClick={() => setIsDispatchPopoverOpen(false)}
+                aria-label="Close Tactical Dispatch Center"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {availableScenarios.length === 0 ? (
+              <div style={{ padding: '40px 28px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', flex: 1, textAlign: 'center', gap: '12px' }}>
+                <Bell color="#94a3b8" size={28} />
+                <h3 style={{ margin: 0, color: '#94a3b8', fontSize: '14px', fontFamily: 'var(--font-mono)' }}>
                   STANDBY • NO DISPATCH
                 </h3>
-              </div>
-              <p style={{ margin: '0 0 18px 0', color: '#cbd5e1', fontSize: '13px', lineHeight: 1.5 }}>
-                No tactical assessment scenario is currently deployed. Standing by for mission dispatch from the Instructor Portal.
-              </p>
-              <div className="modal-actions" style={{ display: 'flex' }}>
-                <button className="btn-cancel" type="button" onClick={() => setIsDispatchPopoverOpen(false)} style={{ width: '100%', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px' }}>
-                  <X size={16} /> Dismiss
+                <p style={{ margin: 0, color: '#cbd5e1', fontSize: '13px', maxWidth: '420px', lineHeight: 1.5 }}>
+                  No tactical assessment scenario is currently deployed. Standing by for mission dispatch from the Instructor Portal.
+                </p>
+                <button
+                  className="tdc-btn secondary"
+                  type="button"
+                  onClick={() => setIsDispatchPopoverOpen(false)}
+                  style={{ marginTop: '8px' }}
+                >
+                  Dismiss <X size={14} />
                 </button>
               </div>
-            </>
-          ) : (
-            <>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '14px' }}>
-                <Radio color="#38bdf8" size={20} />
-                <h3 style={{ margin: 0, color: '#38bdf8', fontSize: '15px', fontFamily: "'Space Mono', monospace" }}>
-                  TACTICAL DISPATCH DETECTED
-                </h3>
-              </div>
+            ) : (
+              <div className="tdc-workspace">
+                {/* LEFT PANE: ACTIVE ASSESSMENTS */}
+                <div className="tdc-assessments-panel">
+                  <span className="tdc-panel-label">ACTIVE ASSESSMENTS ({availableScenarios.length})</span>
+                  <div className="tdc-assessments-list">
+                    {availableScenarios.map((scenario) => {
+                      const isSelected = selectedScenario?.id === scenario.id;
+                      const statusKey = (scenario.status || 'new').toLowerCase();
+                      return (
+                        <button
+                          key={scenario.id}
+                          type="button"
+                          className={`tdc-assessment-card status-${statusKey} ${isSelected ? 'active' : ''}`}
+                          onClick={() => setSelectedScenarioId(scenario.id)}
+                        >
+                          <div className="tdc-card-header">
+                            <h4 className="tdc-card-title">{scenario.name}</h4>
+                            <span className={`tdc-status-badge ${statusKey}`}>
+                              {statusKey === 'completed' ? 'COMPLETED' : statusKey === 'ongoing' ? 'ONGOING' : 'NEW'}
+                            </span>
+                          </div>
+                          <span className="tdc-card-meta">
+                            {resolveWeatherLabel(scenario.configuration?.weather)} • {scenario.configuration?.time_limit_minutes || 6} min
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-              <p style={{ margin: '0 0 14px 0', color: '#f8fafc', fontSize: '13px', lineHeight: 1.5 }}>
-                <strong style={{ color: '#38bdf8', display: 'block', marginBottom: '4px' }}>{activeScenario.name}</strong>
-                <span style={{ color: '#94a3b8', fontSize: '12px' }}>{activeScenario.configuration?.weather || 'Nominal'} • {activeScenario.configuration?.time_of_day || 'Night'} • {activeScenario.configuration?.questions?.length || 3} Encounters</span>
-              </p>
+                {/* RIGHT PANE: SELECTED ASSESSMENT DETAILS */}
+                <div className="tdc-details-panel">
+                  {selectedScenario && (
+                    <>
+                      <div className="tdc-detail-card">
+                        <div className="tdc-detail-header">
+                          <h3>{selectedScenario.name}</h3>
+                        </div>
 
-              <div style={{ background: 'rgba(255, 255, 255, 0.03)', border: '1px solid rgba(255, 255, 255, 0.08)', borderRadius: '6px', padding: '12px', marginBottom: '18px' }}>
-                <div style={{ fontSize: '11px', color: '#cbd5e1', lineHeight: 1.7, fontFamily: "'Space Mono', monospace" }}>
-                  <div>• 15-second tactical decision windows</div>
-                  <div>• Automated 3D vessel kinematics</div>
-                  <div>• Real-time COLREGs evaluation</div>
+                        <div className="tdc-detail-scroller">
+                          <div className="tdc-section">
+                            <span className="tdc-section-title">OBJECTIVES</span>
+                            <ul className="tdc-objectives-list">
+                              <li>Manual 3D Bridge Helm Navigation</li>
+                              <li>Min Hull Health: {selectedScenario.configuration?.minimum_hull_health || 80}%</li>
+                              <li>Max Entry Speed: {selectedScenario.configuration?.max_breakwater_speed || 8} KTS</li>
+                            </ul>
+                          </div>
+
+                          <div className="tdc-section">
+                            <span className="tdc-section-title">PARAMETERS</span>
+                            <div className="tdc-params-grid">
+                              <div className="tdc-param-item">
+                                <span className="value">{resolveWeatherLabel(selectedScenario.configuration?.weather)}</span>
+                                <span className="label">Hazard</span>
+                              </div>
+                              <div className="tdc-param-item">
+                                <span className="value">{selectedScenario.configuration?.time_limit_minutes || 6}</span>
+                                <span className="label">Minutes</span>
+                              </div>
+                              <div className="tdc-param-item">
+                                <span className="value">{selectedScenario.configuration?.questions?.length || 1}</span>
+                                <span className="label">Checkpoints</span>
+                              </div>
+                              <div className="tdc-param-item">
+                                <span className="value">Instructor:</span>
+                                <span className="label">{selectedScenario.configuration?.instructor || 'Assigned'}</span>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="tdc-footer-actions">
+                        <div className="tdc-button-group">
+                          <button
+                            type="button"
+                            className="tdc-btn primary"
+                            onClick={() => {
+                              setScenariosList((prev) =>
+                                prev.map((item) =>
+                                  item.id === selectedScenario.id && item.status === 'new'
+                                    ? { ...item, status: 'ongoing' }
+                                    : item
+                                )
+                              );
+                              setIsDispatchPopoverOpen(false);
+                              setInstructorEvalScenario(selectedScenario);
+                            }}
+                          >
+                            ENTER EVALUATION MODE <Compass size={15} />
+                          </button>
+                          <button
+                            className="tdc-btn secondary"
+                            type="button"
+                            onClick={() => setIsDispatchPopoverOpen(false)}
+                          >
+                            Dismiss <X size={14} />
+                          </button>
+                        </div>
+                        <span className="tdc-sync-tag">
+                          <span className="tdc-sync-dot"></span> Multiplayer Sync: Active
+                        </span>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
-
-              <div className="modal-actions" style={{ display: 'flex', gap: '10px' }}>
-                <button className="btn-cancel" type="button" onClick={() => setIsDispatchPopoverOpen(false)} style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', padding: '10px' }}>
-                  <X size={18} />
-                </button>
-                <button 
-                  type="button" 
-                  className="btn-confirm-exit" 
-                  style={{ background: '#0284c7', borderColor: '#38bdf8', color: '#ffffff', flex: 1, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px', transition: 'all 0.2s' }}
-                  onClick={() => {
-                    setIsDispatchPopoverOpen(false);
-                    navigate('/assessment', { state: { scenario: activeScenario } });
-                  }}
-                >
-                  <Compass size={16} /> Enter Evaluation Mode
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      )}
+            )}
+          </div>
+        );
+      })()}
 
       {/* 🚛 3D INLAND TRUCK SIMULATOR (Warehouse -> Port Terminal) */}
       {truckSimEvent && (() => {
         const activeShip = truckSimEvent.event;
-        const targetGateInTime = activeShip.startTime + (activeShip.duration * 0.10);
+        const gateInRatio = getGateInProgress(activeShip.waypoints || []);
+        const targetGateInTime = activeShip.startTime + (activeShip.duration * gateInRatio);
         const remainingMs = Math.max(0, targetGateInTime - (Date.now() + (activeShip.timeOffset || 0)));
         const remainingSeconds = Math.max(15, Math.ceil(remainingMs / 1000));
 
@@ -1761,8 +1884,9 @@ const Simulation = () => {
             setTruckSimEvent(null);
 
             if (result.success) {
-              // Advance shipment to exactly 20% mark (Export Processing Zone)
-              const targetElapsed = activeShip.duration * 0.20;
+              // Advance shipment to exact Export Processing Zone waypoint progress
+              const gateProgress = getGateInProgress(activeShip.waypoints || []);
+              const targetElapsed = activeShip.duration * gateProgress;
               const newOffset = targetElapsed - (Date.now() - activeShip.startTime);
               localStorage.setItem(`offset_${activeShip.id}`, newOffset.toString());
 
@@ -2103,7 +2227,6 @@ const Simulation = () => {
                       })
                       .sort((a, b) => b.rawId - a.rawId)
                       .map(ship => {
-                        const queueEntry = terminalQueueData.ranked_queue?.find(q => q.ship_id === ship.id);
                         return (
                           <div 
                             className="upgrade-card" 
@@ -2123,9 +2246,11 @@ const Simulation = () => {
                                 <p style={{ margin: 0, fontSize: '11px', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>{ship.id} • {ship.destination}</p>
                               </div>
                               <span className={`badge ${ship.status === 'Arrived' ? 'docked' : (ship.status === 'Queued' ? 'warning' : (ship.status === 'Failed' || ship.status === 'Sheltered' ? 'failed' : 'outbound'))}`}>
-                                {ship.status === 'Queued' && queueEntry
-                                  ? `HEAP #${queueEntry.rank} • ${Number(queueEntry.score).toFixed(1)} PTS`
-                                  : (ship.status === 'Queued' ? 'QUEUED IN YARD' : ship.status)}
+                                {ship.status === 'Queued'
+                                  ? '3D CLEARANCE REQ'
+                                  : ship.status === 'Loading'
+                                  ? 'BERTH 02 • READY'
+                                  : ship.status}
                               </span>
                             </div>
 
@@ -2137,7 +2262,6 @@ const Simulation = () => {
               </>
             ) : (
               trackedShip && trackedNav && (() => {
-                const trackedQueueEntry = terminalQueueData.ranked_queue?.find(q => q.ship_id === trackedShip.id);
                 return (
                 <>
                   <div className="panel-header" style={{ borderBottom: '1px solid var(--border-color)', paddingBottom: '12px', marginBottom: '15px' }}>
@@ -2189,7 +2313,7 @@ const Simulation = () => {
                           onClick={() => launchManual3DHelm(trackedShip, trackedNav.health)}
                         >
                           {trackedShip.status === 'Queued'
-                            ? 'INSPECT PCS / HEAP QUEUE'
+                            ? 'OPEN 3D CUSTOMS CLEARANCE'
                             : '3D SIMULATION'}
                         </button>
                       </div>
@@ -2316,7 +2440,7 @@ const Simulation = () => {
                             <div className="step-content" style={s3.contentStyle}>
                               <strong style={{ color: effectiveProgress >= 0.10 || isAtPortQueue ? '#2ecc71' : undefined }}>Terminal Gate-In</strong>
                               {trackedShip.status === 'Queued' ? (
-                                <p style={{ color: '#facc15' }}>Staged at Export Processing Zone — Ranked in TOS Binary Min-Heap Queue</p>
+                                <p style={{ color: '#facc15' }}>Staged at Export Processing Zone — Open 3D Customs Clearance to proceed</p>
                               ) : (
                                 <p>Freight arrived at Origin Container Yard / Export Zone.</p>
                               )}
@@ -2661,7 +2785,7 @@ const Simulation = () => {
               >
                 {isFleetFull ? (
                   <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
-                    <Clock size={14} /> FLEET AT CAPACITY (3/3)
+                    <Clock size={14} /> FLEET AT CAPACITY ({activeShipCount}/{MAX_ACTIVE_FLEET})
                   </span>
                 ) : isVgmOverload ? (
                   <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>

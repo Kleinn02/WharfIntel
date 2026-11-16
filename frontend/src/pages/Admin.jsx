@@ -147,7 +147,7 @@ const Admin = () => {
   const [editId, setEditId] = useState(null);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [reputation, setReputation] = useState(50);
+  const [role, setRole] = useState('user');
   const [message, setMessage] = useState('');
 
   // Instructor Invite Modal State
@@ -314,7 +314,7 @@ const Admin = () => {
     setModalMode('create');
     setUsername('');
     setPassword('');
-    setReputation(50);
+    setRole('user');
     setMessage('');
     setIsModalOpen(true);
   };
@@ -363,7 +363,7 @@ const Admin = () => {
     setModalMode('edit');
     setEditId(user.id);
     setUsername(user.username);
-    setReputation(user.reputation);
+    setRole(user.role || (user.username === 'admin' ? 'admin' : 'user'));
     setMessage('');
     setIsModalOpen(true);
   };
@@ -377,20 +377,21 @@ const Admin = () => {
           ? 'http://127.0.0.1:8000/api/admin/users'
           : `http://127.0.0.1:8000/api/admin/users/${editId}`;
       const method = modalMode === 'create' ? 'POST' : 'PUT';
-      const existingUser = users.find((u) => u.id === editId);
-      const preservedMoney = existingUser && typeof existingUser.money === 'number' ? existingUser.money : 0;
 
       const body =
         modalMode === 'create'
-          ? { username, password, money: 0, reputation: parseInt(reputation, 10) }
-          : { money: preservedMoney, reputation: parseInt(reputation, 10) };
+          ? { username, password, role }
+          : { role };
 
       const res = await fetch(endpoint, {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
       });
-      if (!res.ok) throw new Error('Database transaction failed');
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || 'Database transaction failed');
+      }
 
       setIsModalOpen(false);
       fetchData();
@@ -467,25 +468,28 @@ const Admin = () => {
     };
   };
 
-  // Compute authentic Cargo Integrity per User from live globalFleets telemetry
-  const getCargoIntegrity = (user) => {
+  // Compute live Active Fleet (X / 3 cap) and Dispatched Volume (TEU & kg) per user
+  const getUserDeploymentStats = (user) => {
     const userShips = globalFleets.filter((ship) => ship.commander === user.username);
-    if (userShips.length === 0) {
-      return (100.0).toFixed(1);
-    }
+    const activeShips = userShips.filter((ship) =>
+      ['Outbound', 'Queued', 'Loading', 'Sheltered'].includes(ship.status)
+    );
+    const dispatchedTeu = userShips.reduce((sum, s) => sum + (Number(s.teu_count) || 1), 0);
+    const dispatchedKg = userShips.reduce((sum, s) => sum + (Number(s.weightKg || s.weight_kg) || 0), 0);
 
-    const totalHealth = userShips.reduce((acc, ship) => {
-      if (ship.cargo_health !== undefined && ship.cargo_health !== null) {
-        return acc + Number(ship.cargo_health);
-      }
-      if (ship.health !== undefined && ship.health !== null) {
-        return acc + Number(ship.health);
-      }
-      const nav = calculateNavigation(ship);
-      return acc + parseFloat(nav.health);
-    }, 0);
+    return {
+      activeCount: activeShips.length,
+      totalCount: userShips.length,
+      dispatchedTeu,
+      dispatchedKg
+    };
+  };
 
-    return (totalHealth / userShips.length).toFixed(1);
+  const formatUserRoleLabel = (user) => {
+    const raw = (user.role || (user.username === 'admin' ? 'admin' : 'user')).toLowerCase();
+    if (raw === 'admin') return { label: 'Admin', className: 'role-chip-admin' };
+    if (raw === 'instructor') return { label: 'Instructor', className: 'role-chip-instructor' };
+    return { label: 'User', className: 'role-chip-user' };
   };
 
   // Live Freight Handled Telemetry Aggregations from globalFleets
@@ -703,7 +707,7 @@ const Admin = () => {
                 <div>
                   <h1 className="admin-panel-title">User Directory</h1>
                   <p className="admin-panel-subtitle">
-                    Manage registered users, simulation trainees, and cargo handling integrity metrics.
+                    Manage registered admins, instructors, users, and active fleet deployments.
                   </p>
                 </div>
                 <div className="admin-provision-actions">
@@ -850,45 +854,37 @@ const Admin = () => {
                       <tr>
                         <th>ID</th>
                         <th>Username</th>
-                        <th>Cargo Integrity</th>
-                        <th>Reputation</th>
+                        <th>Active Fleet</th>
+                        <th>Dispatched Volume</th>
                         <th className="text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
                       {filteredUsers.length > 0 ? (
                         filteredUsers.map((user) => {
-                          const integrity = getCargoIntegrity(user);
-                          const isHighIntegrity = parseFloat(integrity) >= 90.0;
-                          const clampedRepWidth = Math.min(100, Math.max(0, Number(user.reputation) || 0));
+                          const stats = getUserDeploymentStats(user);
+                          const roleBadge = formatUserRoleLabel(user);
                           return (
                             <tr key={user.id}>
                               <td className="mono-cell">#{user.id}</td>
                               <td>
                                 <div className="commander-cell">
                                   <span className="commander-name">{user.username}</span>
-                                  {user.username === 'admin' && <span className="role-chip-overseer">Admin</span>}
+                                  <span className={`role-chip ${roleBadge.className}`}>{roleBadge.label}</span>
                                 </div>
                               </td>
                               <td>
-                                <span className={`integrity-badge ${isHighIntegrity ? 'high' : 'moderate'}`}>
-                                  <Activity size={13} />
-                                  <span>{integrity}% Avg Health</span>
+                                <span className={`integrity-badge ${stats.activeCount > 0 ? 'high' : 'idle'}`}>
+                                  <Package size={13} />
+                                  <span>
+                                    {stats.activeCount} / 3 Active ({stats.totalCount} Total)
+                                  </span>
                                 </span>
                               </td>
                               <td>
-                                <div className="reputation-bar-group">
-                                  <div className="reputation-track">
-                                    <div
-                                      className="reputation-fill"
-                                      style={{
-                                        width: `${clampedRepWidth}%`,
-                                        backgroundColor: Number(user.reputation) > 40 ? '#10b981' : '#ef4444'
-                                      }}
-                                    />
-                                  </div>
-                                  <span className="reputation-value">{user.reputation} PTS</span>
-                                </div>
+                                <span className="mono-cell">
+                                  {stats.dispatchedTeu} TEU &bull; {stats.dispatchedKg.toLocaleString()} kg
+                                </span>
                               </td>
                               <td className="text-right">
                                 <button
@@ -1328,15 +1324,17 @@ const Admin = () => {
               )}
 
               <div className="form-group">
-                <label htmlFor="user-reputation">Reputation Rating (PTS)</label>
-                <input
-                  id="user-reputation"
-                  type="number"
-                  value={reputation}
-                  onChange={(e) => setReputation(e.target.value)}
-                  min="0"
+                <label htmlFor="user-role">Access Role</label>
+                <select
+                  id="user-role"
+                  value={role}
+                  onChange={(e) => setRole(e.target.value)}
                   required
-                />
+                >
+                  <option value="user">User</option>
+                  <option value="instructor">Instructor</option>
+                  <option value="admin">Admin</option>
+                </select>
               </div>
 
               {message && <div className="modal-error-banner">{message}</div>}

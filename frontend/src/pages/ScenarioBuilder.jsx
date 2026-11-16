@@ -1,179 +1,100 @@
 import React, { useState } from 'react';
 import ScenarioPreview3D from './ScenarioPreview3D';
 import {
-  AlertTriangle,
-  Anchor,
   CloudLightning,
-  Sun,
-  Moon,
-  Ship,
   SlidersHorizontal,
   Rocket,
   Gauge,
   Timer,
   ShieldCheck,
-  Eye,
+  HelpCircle,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 
 const WEATHER_PRESETS = [
-  { value: 'Nominal', label: 'Nominal (Calm)', detail: 'Wind < 10 kts · Low swell (0.4 m)', color: 'safe' },
-  { value: 'Deteriorating', label: 'Deteriorating', detail: 'Wind 22 kts · Sea swell 0.8 m', color: 'warning' },
-  { value: 'Cyclone Imminent', label: 'Cyclone Imminent', detail: 'Force 9 gale · 1.4 m breakers', color: 'critical' },
+  {
+    value: 'Nominal',
+    label: 'Calm',
+    detail: 'Clear sky · Wind < 10 kts · Low swell (0.4 m)',
+    color: 'safe',
+  },
+  {
+    value: 'Deteriorating',
+    label: 'Rough',
+    detail: 'Light rain · Wind 22 kts · Sea swell 0.8 m',
+    color: 'warning',
+  },
+  {
+    value: 'Cyclone Imminent',
+    label: 'Storm',
+    detail: 'Heavy rain · Gale wind · 1.4 m waves',
+    color: 'critical',
+  },
 ];
 
+const SECTOR_2_CHECKPOINT = 'Sector 2: Checkpoint Evaluation Zone (450m)';
+
+const createEmptyQuestion = () => ({
+  checkpoint: SECTOR_2_CHECKPOINT,
+  prompt: '',
+  options: {
+    A: '',
+    B: '',
+    C: '',
+    D: '',
+  },
+  correctAnswer: 'A',
+});
+
 const ScenarioBuilder = ({ onDeploy }) => {
-  const [name, setName] = useState('Coastal Fairway Night Transit');
-  const [isSaving, setIsSaving] = useState(false);
+  const [name, setName] = useState('Davao Gulf Crossing & Breakwater Entry');
   const [weather, setWeather] = useState('Nominal');
-  const [timeOfDay, setTimeOfDay] = useState('Night');
-  const [scenarioTrack, setScenarioTrack] = useState('Comprehensive Multi-Leg Capstone Assessment');
-  const [activeLeg, setActiveLeg] = useState(0);
-  const [questions, setQuestions] = useState([
-    {
-      leg: 'Leg 1: Collision Avoidance',
-      hazardType: 'Crossing Vessel',
-      title: 'COLREGs: Rule 15 Crossing Situation',
-      description: 'A power-driven vessel is crossing your port bow at 2.4 NM, bearing steady. Radar indicates a CPA of 0.1 NM in 8 minutes. You are the stand-on vessel, but the give-way vessel has not altered course.',
-      options: {
-        A: 'Maintain course and speed; wait 4 more minutes.',
-        B: 'Sound 5 short blasts; prepare to alter course to starboard.',
-        C: 'Alter course to port to increase CPA.',
-        D: 'Reduce speed to 0 KTS immediately.'
-      },
-      correctAnswer: 'B'
-    },
-    {
-      leg: 'Leg 2: Shoal Navigation',
-      hazardType: 'Shallow Reef',
-      title: 'Shallow Reef Avoidance',
-      description: 'Echo sounder indicates rapidly decreasing depth (UKC 2.1m). Chart shows an unmarked reef formation 0.5 NM directly ahead. Wind is NW 15 KTS.',
-      options: {
-        A: 'Increase speed to clear the area quickly.',
-        B: 'Execute emergency hard-to-starboard turn.',
-        C: 'Order engines full astern immediately.',
-        D: 'Switch off echo sounder to reset calibration.'
-      },
-      correctAnswer: 'C'
-    },
-    {
-      leg: 'Leg 3: Fairway Entry',
-      hazardType: 'Harbor Breakwaters',
-      title: 'Harbor Entry: Fog Bank',
-      description: 'Visibility drops to < 0.2 NM entering the fairway. Pilot boarding is scheduled in 15 minutes. VTS is attempting to contact you on VHF Ch 12.',
-      options: {
-        A: 'Maintain speed to reach pilot on time.',
-        B: 'Proceed visually from bridge wings.',
-        C: 'Commence fog signals, reduce to safe speed, answer VTS.',
-        D: 'Anchor immediately in the fairway.'
-      },
-      correctAnswer: 'C'
-    }
-  ]);
   const [timeLimit, setTimeLimit] = useState(6);
   const [minimumHullHealth, setMinimumHullHealth] = useState(80);
   const [maxBreakwaterSpeed, setMaxBreakwaterSpeed] = useState(8);
+  const [isSaving, setIsSaving] = useState(false);
+  const [activeQuestionIdx, setActiveQuestionIdx] = useState(0);
 
-  const handleQuestionChange = (field, value) => {
-    const updated = [...questions];
-    updated[activeLeg] = { ...updated[activeLeg], [field]: value };
-    setQuestions(updated);
+  const [questions, setQuestions] = useState([
+    {
+      checkpoint: SECTOR_2_CHECKPOINT,
+      prompt:
+        'A commercial steamer is crossing from your port side on a steady bearing. Under COLREGs Rule 15, what is the safest bridge action?',
+      options: {
+        A: 'Maintain current course and full sea speed without signaling.',
+        B: 'Alter course to starboard to pass astern and reduce speed if needed.',
+        C: 'Alter course sharply to port directly across its bow.',
+        D: 'Stop engines immediately in the middle of the fairway.',
+      },
+      correctAnswer: 'B',
+    },
+  ]);
+
+  const handleQuestionChange = (qIdx, field, value) => {
+    setQuestions((prev) =>
+      prev.map((q, idx) => (idx === qIdx ? { ...q, [field]: value } : q))
+    );
   };
 
-  const handleOptionChange = (optionLetter, value) => {
-    const updated = [...questions];
-    updated[activeLeg] = { 
-      ...updated[activeLeg], 
-      options: { ...updated[activeLeg].options, [optionLetter]: value } 
-    };
-    setQuestions(updated);
+  const handleOptionChange = (qIdx, optionLetter, value) => {
+    setQuestions((prev) =>
+      prev.map((q, idx) =>
+        idx === qIdx
+          ? { ...q, options: { ...q.options, [optionLetter]: value } }
+          : q
+      )
+    );
   };
 
-  const addEncounter = () => {
-    if (questions.length >= 5) return;
-    const newIdx = questions.length;
-    setQuestions([...questions, {
-      leg: `Encounter ${String(newIdx + 1).padStart(2, '0')}`,
-      hazardType: 'Crossing Vessel',
-      title: 'New Tactical Dilemma',
-      description: 'Describe the situational conditions...',
-      options: { A: 'Option A', B: 'Option B', C: 'Option C', D: 'Option D' },
-      correctAnswer: 'A'
-    }]);
-    setActiveLeg(newIdx);
+  const addQuestion = () => {
+    if (questions.length >= 8) return;
+    setQuestions((prev) => [...prev, createEmptyQuestion()]);
   };
 
-  const removeEncounter = (indexToRemove) => {
+  const removeQuestion = (qIdx) => {
     if (questions.length <= 1) return;
-    const updated = questions.filter((_, idx) => idx !== indexToRemove);
-    // Renumber remaining legs
-    const renumbered = updated.map((q, idx) => ({ ...q, leg: `Encounter ${String(idx + 1).padStart(2, '0')}` }));
-    setQuestions(renumbered);
-    setActiveLeg(Math.max(0, activeLeg >= indexToRemove ? activeLeg - 1 : activeLeg));
-  };
-
-  const handleTrackChange = (e) => {
-    const track = e.target.value;
-    setScenarioTrack(track);
-    setActiveLeg(0); // Reset tab safely
-
-    if (track === 'Malacca Strait TSS High-Density Transit') {
-      setName('Malacca Strait Inbound TSS Transit');
-      setWeather('Nominal');
-      setTimeOfDay('Day');
-      setQuestions([
-        { leg: 'Encounter 01', hazardType: 'Crossing Vessel', title: 'TSS Crossing Traffic', description: 'Vessel crossing TSS lane from starboard.', options: { A: 'Maintain course and speed', B: 'Sound 5 short blasts', C: 'Alter course to starboard', D: 'Stop engines' }, correctAnswer: 'C' },
-        { leg: 'Encounter 02', hazardType: 'Overtaking Situation', title: 'Overtaking in Fairway', description: 'Slower vessel ahead in the same lane.', options: { A: 'Overtake on port', B: 'Overtake on starboard', C: 'Sound warning', D: 'Reduce speed and follow' }, correctAnswer: 'A' }
-      ]);
-    } else if (track === 'Restricted Visibility & Blind Radar Fairway') {
-      setName('Coastal Fairway Blind Navigation in Dense Fog');
-      setWeather('Deteriorating');
-      setTimeOfDay('Night');
-      setQuestions([
-        { leg: 'Encounter 01', hazardType: 'Crossing Vessel', title: 'Radar Contact Forward', description: 'Target detected on radar, 3 NM ahead.', options: { A: 'Maintain speed', B: 'Reduce to safe speed', C: 'Alter course to port', D: 'Stop engines' }, correctAnswer: 'B' },
-        { leg: 'Encounter 02', hazardType: 'Head-On Situation', title: 'Restricted Visibility Meeting', description: 'Vessel approaching head-on in fog.', options: { A: 'Alter course to starboard', B: 'Alter course to port', C: 'Sound 1 prolonged blast', D: 'Maintain course' }, correctAnswer: 'A' }
-      ]);
-    } else if (track === 'Port Approach & Breakwater Entry') {
-      setName('Harbor Basin Entry & Berthing Approach');
-      setWeather('Nominal');
-      setTimeOfDay('Night');
-      setQuestions([
-        { leg: 'Encounter 01', hazardType: 'Shallow Reef', title: 'Shoal Waters Ahead', description: 'Approaching shallow bank near fairway.', options: { A: 'Increase speed', B: 'Monitor UKC and steer clear', C: 'Drop anchor', D: 'Ignore sounder' }, correctAnswer: 'B' },
-        { leg: 'Encounter 02', hazardType: 'Harbor Breakwaters', title: 'Breakwater Approach', description: 'Entering the harbor breakwaters.', options: { A: 'Full ahead', B: 'Reduce speed to 6 kts', C: 'Hard to port', D: 'Reverse engines' }, correctAnswer: 'B' }
-      ]);
-    } else if (track === 'Heavy Weather & Anti-Heel Emergency') {
-      setName('Open Ocean Heavy Swell Survival Drill');
-      setWeather('Cyclone Imminent');
-      setTimeOfDay('Night');
-      setQuestions([
-        { leg: 'Encounter 01', hazardType: 'Restricted Maneuverability', title: 'Broach Avoidance', description: 'Heavy following seas causing yaw.', options: { A: 'Maintain course', B: 'Adjust heading to ride swells', C: 'Stop engines', D: 'Turn beam to sea' }, correctAnswer: 'B' }
-      ]);
-    } else if (track === 'Coastal Night Watchkeeping & AtoN Drill') {
-      setName('Archipelagic Passage Night Watch');
-      setWeather('Nominal');
-      setTimeOfDay('Night');
-      setQuestions([
-        { leg: 'Encounter 01', hazardType: 'Crossing Vessel', title: 'Light Recognition', description: 'Red light observed on starboard bow.', options: { A: 'Stand on', B: 'Give way', C: 'Sound horn', D: 'Call Master' }, correctAnswer: 'B' },
-        { leg: 'Encounter 02', hazardType: 'Shallow Reef', title: 'Flashing Beacon', description: 'Uncharted flashing light ahead.', options: { A: 'Maintain course', B: 'Verify chart and alter course', C: 'Increase speed', D: 'Turn off lights' }, correctAnswer: 'B' }
-      ]);
-    } else if (track === 'Comprehensive Multi-Leg Capstone Assessment') {
-      setName('Coastal Fairway Night Transit & Collision Avoidance');
-      setWeather('Nominal');
-      setTimeOfDay('Night');
-      setQuestions([
-        {
-          leg: 'Encounter 01', hazardType: 'Crossing Vessel', title: 'COLREGs: Rule 15 Crossing Situation', description: 'A power-driven vessel is crossing your port bow at 2.4 NM, bearing steady. Radar indicates a CPA of 0.1 NM in 8 minutes. You are the stand-on vessel, but the give-way vessel has not altered course.',
-          options: { A: 'Maintain course and speed; wait 4 more minutes.', B: 'Sound 5 short blasts; prepare to alter course to starboard.', C: 'Alter course to port to increase CPA.', D: 'Reduce speed to 0 KTS immediately.' }, correctAnswer: 'B'
-        },
-        {
-          leg: 'Encounter 02', hazardType: 'Shallow Reef', title: 'Shallow Reef Avoidance', description: 'Echo sounder indicates rapidly decreasing depth (UKC 2.1m). Chart shows an unmarked reef formation 0.5 NM directly ahead. Wind is NW 15 KTS.',
-          options: { A: 'Increase speed to clear the area quickly.', B: 'Execute emergency hard-to-starboard turn.', C: 'Order engines full astern immediately.', D: 'Switch off echo sounder to reset calibration.' }, correctAnswer: 'C'
-        },
-        {
-          leg: 'Encounter 03', hazardType: 'Harbor Breakwaters', title: 'Harbor Entry: Fog Bank', description: 'Visibility drops to < 0.2 NM entering the fairway. Pilot boarding is scheduled in 15 minutes. VTS is attempting to contact you on VHF Ch 12.',
-          options: { A: 'Maintain speed to reach pilot on time.', B: 'Proceed visually from bridge wings.', C: 'Commence fog signals, reduce to safe speed, answer VTS.', D: 'Anchor immediately in the fairway.' }, correctAnswer: 'C'
-        }
-      ]);
-    }
+    setQuestions((prev) => prev.filter((_, idx) => idx !== qIdx));
   };
 
   const deploy = async (event) => {
@@ -182,9 +103,8 @@ const ScenarioBuilder = ({ onDeploy }) => {
     try {
       await onDeploy({
         name: name.trim(),
+        scenario_type: 'vessel',
         weather,
-        time_of_day: timeOfDay,
-        scenario_track: scenarioTrack,
         questions,
         time_limit_minutes: Number(timeLimit),
         minimum_hull_health: Number(minimumHullHealth),
@@ -197,14 +117,15 @@ const ScenarioBuilder = ({ onDeploy }) => {
 
   return (
     <form className="instructor-scenario-form" onSubmit={deploy}>
+      {/* SCENARIO TITLE BAR */}
       <div className="scenario-title-field instructor-panel">
         <label className="scenario-input-field" htmlFor="scenario-name">
-          <span className="scenario-label">SCENARIO NAME</span>
+          <span className="scenario-label">SCENARIO TITLE</span>
           <input
             id="scenario-name"
             value={name}
             onChange={(event) => setName(event.target.value)}
-            placeholder="e.g. Coastal departure in deteriorating swell"
+            placeholder="e.g. Davao Gulf Crossing & Breakwater Entry"
             minLength={2}
             maxLength={160}
             required
@@ -212,274 +133,350 @@ const ScenarioBuilder = ({ onDeploy }) => {
         </label>
         <span className="scenario-ready-status">
           <i aria-hidden="true" />
-          Ready to configure
+          Vessel Helm Assessment ({questions.length} {questions.length === 1 ? 'Question' : 'Questions'})
         </span>
       </div>
 
+      {/* 2-COLUMN WORKSPACE: LEFT = VESSEL WEATHER & RULES | RIGHT = QUESTION MAKER */}
       <div className="instructor-scenario-grid">
-        <section className="instructor-panel scenario-config-panel">
-          <div className="instructor-section-head">
-            <div>
-              <p className="instructor-eyebrow">METEOROLOGICAL DECK</p>
-              <h2>Weather &amp; ocean dynamics</h2>
+        {/* LEFT COLUMN */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', minWidth: 0 }}>
+          {/* WEATHER PRESET CARD */}
+          <section className="instructor-panel scenario-config-panel">
+            <div className="instructor-section-head">
+              <div>
+                <p className="instructor-eyebrow">VESSEL CONDITIONS</p>
+                <h2>Weather Preset</h2>
+              </div>
+              <CloudLightning size={18} aria-hidden="true" />
             </div>
-            <CloudLightning size={18} aria-hidden="true" />
-          </div>
 
-          <div className="scenario-field-group">
-            <span className="scenario-label">ATMOSPHERIC PRESET</span>
-            <div className="scenario-weather-options">
-              {WEATHER_PRESETS.map((preset) => (
-                <button
-                  type="button"
-                  key={preset.value}
-                  className={`scenario-weather-option ${preset.color} ${weather === preset.value ? 'selected' : ''}`}
-                  onClick={() => setWeather(preset.value)}
-                  aria-pressed={weather === preset.value}
-                >
-                  <strong>{preset.label}</strong>
-                  <small>{preset.detail}</small>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="scenario-field-group">
-            <span className="scenario-label">SCENARIO TRACK / MISSION PROFILE</span>
-            <select
-              className="scenario-select-field"
-              style={{ width: '100%', padding: '12px', background: 'rgba(255, 255, 255, 0.05)', color: '#fff', border: '1px solid rgba(255, 255, 255, 0.1)', borderRadius: '6px', fontSize: '14px', marginTop: '6px' }}
-              value={scenarioTrack}
-              onChange={handleTrackChange}
-            >
-              <option value="Comprehensive Multi-Leg Capstone Assessment">Comprehensive Multi-Leg Capstone Assessment</option>
-              <option value="Malacca Strait TSS High-Density Transit">Malacca Strait TSS High-Density Transit</option>
-              <option value="Restricted Visibility & Blind Radar Fairway">Restricted Visibility & Blind Radar Fairway</option>
-              <option value="Port Approach & Breakwater Entry">Port Approach & Breakwater Entry</option>
-              <option value="Heavy Weather & Anti-Heel Emergency">Heavy Weather & Anti-Heel Emergency</option>
-              <option value="Coastal Night Watchkeeping & AtoN Drill">Coastal Night Watchkeeping & AtoN Drill</option>
-            </select>
-          </div>
-
-          <div className="scenario-time-toggle">
-            <span className="scenario-label">TIME OF DAY</span>
-            <div role="group" aria-label="Time of day">
-              <button
-                type="button"
-                className={timeOfDay === 'Day' ? 'selected' : ''}
-                onClick={() => setTimeOfDay('Day')}
-                aria-pressed={timeOfDay === 'Day'}
-              >
-                <Sun size={14} aria-hidden="true" /> Day
-              </button>
-              <button
-                type="button"
-                className={timeOfDay === 'Night' ? 'selected' : ''}
-                onClick={() => setTimeOfDay('Night')}
-                aria-pressed={timeOfDay === 'Night'}
-              >
-                <Moon size={14} aria-hidden="true" /> Night
-              </button>
-            </div>
-          </div>
-
-          <ScenarioPreview3D 
-            weather={weather} 
-            timeOfDay={timeOfDay} 
-            hazardType={questions[activeLeg].hazardType} 
-          />
-        </section>
-
-        <section className="instructor-panel scenario-config-panel">
-          <div className="instructor-section-head">
-            <div>
-              <p className="instructor-eyebrow">TACTICAL ENCOUNTER BUILDER</p>
-              <h2>Dilemmas &amp; 3D Hazards</h2>
-            </div>
-            <Ship size={18} aria-hidden="true" />
-          </div>
-
-          <div className="scenario-leg-tabs" style={{ display: 'flex', gap: '8px', marginBottom: '20px', flexWrap: 'wrap' }}>
-            {questions.map((_, idx) => (
-              <div key={idx} style={{ display: 'flex', flex: 1, minWidth: '110px' }}>
-                <button
-                  type="button"
-                  style={{
-                    flex: 1, padding: '10px 6px', borderRadius: '6px 0 0 6px',
-                    border: '1px solid rgba(56, 189, 248, 0.3)',
-                    backgroundColor: activeLeg === idx ? '#38bdf8' : 'transparent',
-                    color: activeLeg === idx ? '#050811' : '#cbd5e1',
-                    cursor: 'pointer', fontWeight: 'bold', fontSize: '12px'
-                  }}
-                  onClick={() => setActiveLeg(idx)}
-                >
-                  Encounter {String(idx + 1).padStart(2, '0')}
-                </button>
-                {questions.length > 1 && (
+            <div className="scenario-field-group">
+              <span className="scenario-label">SELECT SEA &amp; WEATHER CONDITION</span>
+              <div className="scenario-weather-options">
+                {WEATHER_PRESETS.map((preset) => (
                   <button
                     type="button"
-                    title="Remove encounter"
-                    style={{
-                      padding: '10px 8px', borderRadius: '0 6px 6px 0',
-                      border: '1px solid rgba(56, 189, 248, 0.3)', borderLeft: 'none',
-                      backgroundColor: activeLeg === idx ? '#2096ca' : 'rgba(255,255,255,0.05)',
-                      color: activeLeg === idx ? '#000' : '#cbd5e1',
-                      cursor: 'pointer', fontSize: '12px'
-                    }}
-                    onClick={() => removeEncounter(idx)}
+                    key={preset.value}
+                    className={`scenario-weather-option ${preset.color} ${
+                      weather === preset.value ? 'selected' : ''
+                    }`}
+                    onClick={() => setWeather(preset.value)}
+                    aria-pressed={weather === preset.value}
                   >
-                    ✕
+                    <strong>{preset.label}</strong>
+                    <small>{preset.detail}</small>
                   </button>
-                )}
+                ))}
               </div>
-            ))}
-            {questions.length < 5 && (
-              <button
-                type="button"
-                style={{
-                  padding: '10px 14px', borderRadius: '6px', border: '1px dashed rgba(56, 189, 248, 0.5)',
-                  backgroundColor: 'transparent', color: '#38bdf8', cursor: 'pointer',
-                  fontWeight: 'bold', fontSize: '12px'
-                }}
-                onClick={addEncounter}
-              >
-                + Add
-              </button>
-            )}
-          </div>
-
-          <div className="scenario-builder-content" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <div className="scenario-field-group">
-              <span className="scenario-label">LINKED 3D HAZARD TYPE</span>
-              <select
-                className="scenario-select-field"
-                style={{ width: '100%', padding: '12px', background: 'rgba(255, 255, 255, 0.05)', color: '#fff', border: '1px solid rgba(255, 255, 255, 0.1)', borderRadius: '6px' }}
-                value={questions[activeLeg].hazardType}
-                onChange={(e) => handleQuestionChange('hazardType', e.target.value)}
-              >
-                <option value="Crossing Vessel">Crossing Vessel (COLREGs Rule 15)</option>
-                <option value="Head-On Situation">Head-On Situation (COLREGs Rule 14)</option>
-                <option value="Overtaking Situation">Overtaking Situation (COLREGs Rule 13)</option>
-                <option value="Restricted Maneuverability">Restricted Maneuverability (Rule 27)</option>
-                <option value="Shallow Reef">Shallow Reef</option>
-                <option value="Harbor Breakwaters">Harbor Breakwaters</option>
-              </select>
             </div>
 
-            <label className="scenario-input-field">
-              <span className="scenario-label">QUESTION TITLE</span>
-              <input
-                type="text"
-                value={questions[activeLeg].title}
-                onChange={(e) => handleQuestionChange('title', e.target.value)}
-                style={{ width: '100%', boxSizing: 'border-box' }}
-              />
-            </label>
+            <ScenarioPreview3D
+              weather={weather}
+              checkpoint="Sector 3: Crossing Vessel"
+            />
+          </section>
 
-            <label className="scenario-input-field">
-              <span className="scenario-label">TACTICAL BRIEFING / DILEMMA DESCRIPTION</span>
-              <textarea
-                rows={3}
-                value={questions[activeLeg].description}
-                onChange={(e) => handleQuestionChange('description', e.target.value)}
-                style={{ width: '100%', padding: '12px', background: 'rgba(255, 255, 255, 0.05)', color: '#fff', border: '1px solid rgba(255, 255, 255, 0.1)', borderRadius: '6px', boxSizing: 'border-box', fontFamily: 'inherit', resize: 'vertical' }}
-              />
-            </label>
-
-            <div className="scenario-options-grid">
-              <span className="scenario-label" style={{ display: 'block', marginBottom: '8px' }}>MULTIPLE CHOICE OPTIONS &amp; CORRECT ANSWER</span>
-              {['A', 'B', 'C', 'D'].map((opt) => (
-                <div key={opt} className="scenario-option-row" style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '10px' }}>
-                  <input
-                    type="radio"
-                    name={`correctAnswer-${activeLeg}`}
-                    checked={questions[activeLeg].correctAnswer === opt}
-                    onChange={() => handleQuestionChange('correctAnswer', opt)}
-                    aria-label={`Set option ${opt} as correct`}
-                    style={{ width: '18px', height: '18px', cursor: 'pointer', accentColor: '#38bdf8' }}
-                  />
-                  <span className="scenario-opt-label" style={{ fontWeight: 'bold', color: '#94a3b8' }}>{opt})</span>
-                  <input
-                    type="text"
-                    className="scenario-opt-input"
-                    value={questions[activeLeg].options[opt]}
-                    onChange={(e) => handleOptionChange(opt, e.target.value)}
-                    style={{ flex: 1, padding: '10px', background: 'rgba(255, 255, 255, 0.05)', color: '#fff', border: '1px solid rgba(255, 255, 255, 0.1)', borderRadius: '6px' }}
-                  />
-                </div>
-              ))}
+          {/* PASS / FAIL RULES CARD */}
+          <section className="instructor-panel scenario-config-panel">
+            <div className="instructor-section-head">
+              <div>
+                <p className="instructor-eyebrow">GRADING RULES</p>
+                <h2>Pass / Fail Rules</h2>
+              </div>
+              <SlidersHorizontal size={18} aria-hidden="true" />
             </div>
-          </div>
-        </section>
 
-        <section className="instructor-panel scenario-config-panel scenario-assessment-panel">
+            <div
+              className="scenario-criteria-grid"
+              style={{ gridTemplateColumns: '1fr', gap: '12px' }}
+            >
+              <label className="scenario-input-field" htmlFor="scenario-time-limit">
+                <span>
+                  <Timer size={13} aria-hidden="true" /> TIME LIMIT
+                </span>
+                <span className="scenario-input-with-unit">
+                  <input
+                    id="scenario-time-limit"
+                    type="number"
+                    min="1"
+                    max="60"
+                    value={timeLimit}
+                    onChange={(event) => setTimeLimit(event.target.value)}
+                    required
+                  />
+                  <small>MINUTES</small>
+                </span>
+              </label>
+
+              <label className="scenario-input-field" htmlFor="scenario-min-hull">
+                <span>
+                  <ShieldCheck size={13} aria-hidden="true" /> MINIMUM HULL HEALTH
+                </span>
+                <span className="scenario-input-with-unit">
+                  <input
+                    id="scenario-min-hull"
+                    type="number"
+                    min="1"
+                    max="100"
+                    value={minimumHullHealth}
+                    onChange={(event) => setMinimumHullHealth(event.target.value)}
+                    required
+                  />
+                  <small>% HEALTH</small>
+                </span>
+              </label>
+
+              <label className="scenario-input-field" htmlFor="scenario-max-speed">
+                <span>
+                  <Gauge size={13} aria-hidden="true" /> MAX ENTRY SPEED
+                </span>
+                <span className="scenario-input-with-unit">
+                  <input
+                    id="scenario-max-speed"
+                    type="number"
+                    min="1"
+                    max="25"
+                    value={maxBreakwaterSpeed}
+                    onChange={(event) => setMaxBreakwaterSpeed(event.target.value)}
+                    required
+                  />
+                  <small>KNOTS (KTS)</small>
+                </span>
+              </label>
+            </div>
+
+            <p className="scenario-field-note">
+              Students fail the run if hull health drops below the minimum, vessel heel exceeds 42°, time runs out, or harbor entry speed is exceeded.
+            </p>
+          </section>
+        </div>
+
+        {/* RIGHT COLUMN: QUESTION MAKER */}
+        <section
+          className="instructor-panel scenario-config-panel"
+          style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}
+        >
           <div className="instructor-section-head">
             <div>
-              <p className="instructor-eyebrow">TRAINEE BENCHMARKS</p>
-              <h2>Pass / fail thresholds</h2>
+              <p className="instructor-eyebrow">CHECKPOINT ASSESSMENT</p>
+              <h2>Question Maker</h2>
             </div>
-            <SlidersHorizontal size={18} aria-hidden="true" />
+            <button
+              type="button"
+              className="instructor-button secondary"
+              onClick={addQuestion}
+              disabled={questions.length >= 8}
+              style={{ minHeight: '34px', padding: '0 12px' }}
+            >
+              <Plus size={14} aria-hidden="true" />
+              <span>Add Question ({questions.length}/8)</span>
+            </button>
           </div>
 
-          <div className="scenario-criteria-grid">
-            <label className="scenario-input-field" htmlFor="scenario-time-limit">
-              <span><Timer size={13} aria-hidden="true" /> BERTHING TIME LIMIT</span>
-              <span className="scenario-input-with-unit">
-                <input
-                  id="scenario-time-limit"
-                  type="number"
-                  min="1"
-                  max="60"
-                  value={timeLimit}
-                  onChange={(event) => setTimeLimit(event.target.value)}
-                />
-                <small>MINUTES</small>
-              </span>
-            </label>
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
+              maxHeight: '560px',
+              overflowY: 'auto',
+              paddingRight: '4px',
+            }}
+          >
+            {questions.map((q, qIdx) => (
+              <div
+                key={qIdx}
+                onClick={() => setActiveQuestionIdx(qIdx)}
+                style={{
+                  border: `1px solid ${
+                    activeQuestionIdx === qIdx
+                      ? 'rgba(130, 160, 255, 0.55)'
+                      : 'var(--instructor-border)'
+                  }`,
+                  borderRadius: '8px',
+                  padding: '14px',
+                  background: 'var(--scenario-control-bg)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '12px',
+                  cursor: 'pointer',
+                }}
+              >
+                {/* Question Card Header */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '10px',
+                  }}
+                >
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      fontFamily: "'Space Mono', monospace",
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      color: '#82a0ff',
+                    }}
+                  >
+                    <HelpCircle size={13} />
+                    QUESTION {String(qIdx + 1).padStart(2, '0')}
+                  </span>
 
-            <label className="scenario-input-field" htmlFor="scenario-min-hull">
-              <span><ShieldCheck size={13} aria-hidden="true" /> MINIMUM HULL HEALTH</span>
-              <span className="scenario-input-with-unit">
-                <input
-                  id="scenario-min-hull"
-                  type="number"
-                  min="1"
-                  max="100"
-                  value={minimumHullHealth}
-                  onChange={(event) => setMinimumHullHealth(event.target.value)}
-                />
-                <small>% INTEGRITY</small>
-              </span>
-            </label>
+                  {questions.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => removeQuestion(qIdx)}
+                      title="Remove question"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        border: '1px solid rgba(239, 68, 68, 0.3)',
+                        background: 'rgba(239, 68, 68, 0.08)',
+                        color: '#fda4af',
+                        borderRadius: '6px',
+                        padding: '4px 8px',
+                        fontSize: '11px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Trash2 size={12} />
+                      <span>Remove</span>
+                    </button>
+                  )}
+                </div>
 
-            <label className="scenario-input-field" htmlFor="scenario-max-speed">
-              <span><Gauge size={13} aria-hidden="true" /> MAX BREAKWATER SPEED</span>
-              <span className="scenario-input-with-unit">
-                <input
-                  id="scenario-max-speed"
-                  type="number"
-                  min="1"
-                  max="25"
-                  value={maxBreakwaterSpeed}
-                  onChange={(event) => setMaxBreakwaterSpeed(event.target.value)}
-                />
-                <small>KNOTS (SOG)</small>
-              </span>
-            </label>
+                {/* Fixed Sector 2 Trigger Indicator */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '6px 10px',
+                    borderRadius: '5px',
+                    border: '1px solid rgba(56, 189, 248, 0.25)',
+                    background: 'rgba(56, 189, 248, 0.07)',
+                    fontFamily: "'Space Mono', monospace",
+                    fontSize: '10.5px',
+                    color: '#38bdf8',
+                  }}
+                >
+                  <span>TRIGGER: SECTOR 2 CHECKPOINT ZONE (450m)</span>
+                  <span>PAUSE #{qIdx + 1}</span>
+                </div>
+
+                {/* Question Prompt */}
+                <label className="scenario-input-field">
+                  <span className="scenario-label">QUESTION PROMPT</span>
+                  <textarea
+                    rows={2}
+                    value={q.prompt}
+                    onChange={(e) =>
+                      handleQuestionChange(qIdx, 'prompt', e.target.value)
+                    }
+                    placeholder="Enter the navigation or COLREGs question shown when the vessel pauses at this checkpoint..."
+                    required
+                    style={{
+                      width: '100%',
+                      padding: '9px 10px',
+                      borderRadius: '5px',
+                      border: '1px solid var(--instructor-border)',
+                      background: 'var(--instructor-panel)',
+                      color: 'var(--instructor-text)',
+                      fontSize: '12px',
+                      resize: 'vertical',
+                    }}
+                  />
+                </label>
+
+                {/* Answer Choices A-D */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                  <span className="scenario-label">
+                    ANSWER CHOICES (SELECT CORRECT ANSWER)
+                  </span>
+                  {['A', 'B', 'C', 'D'].map((opt) => {
+                    const isCorrect = q.correctAnswer === opt;
+                    return (
+                      <div
+                        key={opt}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                        }}
+                      >
+                        <input
+                          type="radio"
+                          name={`correctAnswer-${qIdx}`}
+                          checked={isCorrect}
+                          onChange={() =>
+                            handleQuestionChange(qIdx, 'correctAnswer', opt)
+                          }
+                          aria-label={`Mark option ${opt} as correct for question ${qIdx + 1}`}
+                          style={{
+                            width: '16px',
+                            height: '16px',
+                            cursor: 'pointer',
+                            accentColor: '#10b981',
+                          }}
+                        />
+                        <span
+                          style={{
+                            fontFamily: "'Space Mono', monospace",
+                            fontSize: '11px',
+                            fontWeight: 700,
+                            color: isCorrect ? '#10b981' : 'var(--instructor-muted)',
+                            width: '18px',
+                          }}
+                        >
+                          {opt})
+                        </span>
+                        <input
+                          type="text"
+                          value={q.options[opt]}
+                          onChange={(e) =>
+                            handleOptionChange(qIdx, opt, e.target.value)
+                          }
+                          placeholder={`Choice ${opt}`}
+                          required
+                          style={{
+                            flex: 1,
+                            height: '34px',
+                            padding: '0 10px',
+                            borderRadius: '5px',
+                            border: `1px solid ${
+                              isCorrect
+                                ? 'rgba(16, 185, 129, 0.5)'
+                                : 'var(--instructor-border)'
+                            }`,
+                            background: 'var(--instructor-panel)',
+                            color: 'var(--instructor-text)',
+                            fontSize: '12px',
+                          }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
-
-          <p className="scenario-field-note">
-            Trainees fail if hull health falls below the threshold, capsize exceeds 42°, or harbor entry speed is breached.
-          </p>
         </section>
       </div>
 
+      {/* DEPLOY BAR */}
       <div className="scenario-deploy-row">
         <div className="scenario-deploy-copy" role="status">
           <i aria-hidden="true" />
           <span>
-            <strong>Configuration ready</strong>
-            Review the conditions, then deploy this scenario to the trainee workspace.
+            <strong>Ready to deploy</strong>
+            Students will run the Vessel Helm simulation under {weather} weather with{' '}
+            {questions.length} checkpoint {questions.length === 1 ? 'question' : 'questions'}.
           </span>
         </div>
         <button
@@ -488,7 +485,7 @@ const ScenarioBuilder = ({ onDeploy }) => {
           disabled={isSaving}
         >
           <Rocket size={15} aria-hidden="true" />
-          {isSaving ? 'Deploying…' : 'Deploy scenario'}
+          {isSaving ? 'Deploying…' : 'Deploy Scenario'}
         </button>
       </div>
     </form>

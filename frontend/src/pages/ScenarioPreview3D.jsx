@@ -2,255 +2,245 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 
-export default function ScenarioPreview3D({ weather, timeOfDay, hazardType }) {
+export default function ScenarioPreview3D({ weather = 'Nominal', checkpoint = '' }) {
   const mountRef = useRef(null);
-  const propsRef = useRef({ weather, timeOfDay, hazardType });
+  const propsRef = useRef({ weather, checkpoint });
 
-  // Keep refs synchronized without remounting the scene
   useEffect(() => {
-    propsRef.current = { weather, timeOfDay, hazardType };
-  }, [weather, timeOfDay, hazardType]);
+    propsRef.current = { weather, checkpoint };
+  }, [weather, checkpoint]);
 
   useEffect(() => {
     if (!mountRef.current) return;
     const container = mountRef.current;
 
-    // --- 1. Scene & Core Setup ---
+    // 1. Scene & Bridge Camera (FOV 62 matching ManualVesselSim Mode 2)
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x5da9e9);
     scene.fog = new THREE.FogExp2(0x5da9e9, 0.00065);
 
-    const camera = new THREE.PerspectiveCamera(50, container.clientWidth / container.clientHeight, 0.1, 1500);
+    const camera = new THREE.PerspectiveCamera(
+      62,
+      container.clientWidth / container.clientHeight,
+      0.5,
+      2000
+    );
+    scene.add(camera);
+
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = true;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // --- 2. Lighting ---
-    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, 0.85);
+    // 2. Lighting
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x1e3a5f, 1.05);
     scene.add(hemiLight);
 
-    const dirLight = new THREE.DirectionalLight(0xfffdf5, 1.2);
+    const dirLight = new THREE.DirectionalLight(0xfffdf5, 1.35);
     dirLight.position.set(90, 180, 75);
-    dirLight.castShadow = true;
     scene.add(dirLight);
 
-    // --- 3. Ocean ---
-    const waterGeo = new THREE.PlaneGeometry(1200, 1200, 96, 96);
+    // 3. Ocean Mesh & Rain Particles
+    const waterGeo = new THREE.PlaneGeometry(1800, 1800, 96, 96);
     waterGeo.rotateX(-Math.PI / 2);
     const waterMat = new THREE.MeshPhongMaterial({
-      color: 0x1570bf, emissive: 0x040d17, specular: 0x99d6ff, shininess: 85, flatShading: true
+      color: 0x1570bf,
+      emissive: 0x061e33,
+      specular: 0x99d6ff,
+      shininess: 85,
+      flatShading: true,
     });
-    const water = new THREE.Mesh(waterGeo, waterMat);
-    scene.add(water);
+    const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+    scene.add(waterMesh);
 
-    // Rain Particle System
-    const rainCount = 2000;
+    const rainCount = 1600;
     const rainGeo = new THREE.BufferGeometry();
     const rainPositions = new Float32Array(rainCount * 3);
     for (let i = 0; i < rainCount * 3; i += 3) {
-      rainPositions[i] = (Math.random() - 0.5) * 200;
+      rainPositions[i] = (Math.random() - 0.5) * 180;
       rainPositions[i + 1] = Math.random() * 65;
-      rainPositions[i + 2] = (Math.random() - 0.5) * 200;
+      rainPositions[i + 2] = (Math.random() - 0.5) * 180;
     }
     rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
-    const rainMat = new THREE.PointsMaterial({ color: 0xcbd5e1, size: 0.45, transparent: true, opacity: 0 });
+    const rainMat = new THREE.PointsMaterial({
+      color: 0xcbd5e1,
+      size: 0.45,
+      transparent: true,
+      opacity: 0,
+    });
     const rainSystem = new THREE.Points(rainGeo, rainMat);
     scene.add(rainSystem);
 
-    // --- 4. Ship Model (MV Wharf-Alpha) ---
+    // Cumulus Cloud Clusters (matching ManualVesselSim)
+    const clouds = [];
+    const cloudMat = new THREE.MeshLambertMaterial({
+      color: 0xf8fafc,
+      transparent: true,
+      opacity: 0.86,
+      flatShading: true,
+    });
+    for (let i = 0; i < 6; i++) {
+      const cGroup = new THREE.Group();
+      for (let p = 0; p < 3; p++) {
+        const puff = new THREE.Mesh(new THREE.DodecahedronGeometry(9 + (p % 2) * 4, 1), cloudMat);
+        puff.scale.set(1.6, 0.62, 1.25);
+        puff.position.set((p - 1) * 10, (p % 2) * 2.2, (p % 2) * 4);
+        cGroup.add(puff);
+      }
+      const relX = -160 + i * 65;
+      const relY = 58 + (i % 3) * 10;
+      const relZ = -240 + ((i * 53) % 160);
+      cGroup.position.set(relX, relY, relZ);
+      scene.add(cGroup);
+      clouds.push({ group: cGroup, relX, relY, relZ, speedX: 1.4 + (i % 3) * 0.5, speedZ: 5.5 + (i % 3) * 1.5 });
+    }
+
+    // 4. Own-Ship Foredeck & Hull-Coupled Bridge Camera Node (exact match to ManualVesselSim)
     const playerGroup = new THREE.Group();
     const hullTiltGroup = new THREE.Group();
     playerGroup.add(hullTiltGroup);
     scene.add(playerGroup);
 
     const shipModelGroup = new THREE.Group();
-    shipModelGroup.rotation.y = Math.PI / 2;
+    shipModelGroup.rotation.y = -Math.PI / 2;
     shipModelGroup.scale.setScalar(0.34);
     shipModelGroup.position.y = -0.55;
     hullTiltGroup.add(shipModelGroup);
 
-    // Hull & Superstructure Materials
-    const navyMat = new THREE.MeshLambertMaterial({ color: 0x0f172a });
-    const redMat = new THREE.MeshLambertMaterial({ color: 0x991b1b });
-    const deckMat = new THREE.MeshLambertMaterial({ color: 0x475569 });
-    const whiteMat = new THREE.MeshLambertMaterial({ color: 0xf8fafc });
-    const amberMat = new THREE.MeshLambertMaterial({ color: 0xeab308 });
+    const navyHullMat = new THREE.MeshLambertMaterial({ color: 0x0f172a });
+    const redBootMat = new THREE.MeshLambertMaterial({ color: 0x991b1b });
+    const deckGreyMat = new THREE.MeshLambertMaterial({ color: 0x475569 });
+    const whiteSuperMat = new THREE.MeshLambertMaterial({ color: 0xf8fafc });
+    const funnelAmberMat = new THREE.MeshLambertMaterial({ color: 0xeab308 });
 
-    shipModelGroup.add(new THREE.Mesh(new THREE.BoxGeometry(118, 3.2, 22), redMat).translateY(1.4));
-    shipModelGroup.add(new THREE.Mesh(new THREE.BoxGeometry(122, 5.2, 24), navyMat).translateY(5.4));
-    shipModelGroup.add(new THREE.Mesh(new THREE.BoxGeometry(18, 3.2, 23.5), navyMat).translateY(9.2).translateX(-55));
-    shipModelGroup.add(new THREE.Mesh(new THREE.BoxGeometry(92, 0.6, 21.5), deckMat).translateY(8.2).translateX(-2));
-    
-    // Bridge & Funnels
-    const bridge = new THREE.Mesh(new THREE.BoxGeometry(16, 15, 20), whiteMat);
-    bridge.position.set(46, 15.5, 0);
-    shipModelGroup.add(bridge);
-    
-    const radar = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.6, 6.5), amberMat);
-    radar.position.set(45.5, 25.8, 0);
-    shipModelGroup.add(radar);
+    const lowerHull = new THREE.Mesh(new THREE.BoxGeometry(118, 3.2, 22), redBootMat);
+    lowerHull.position.set(0, 1.4, 0);
+    shipModelGroup.add(lowerHull);
 
-    const exhaustPlumes = [];
-    const exhaustMat = new THREE.MeshBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.38 });
-    [-4.5, 4.5].forEach((fz) => {
-      const funnel = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.7, 5.5, 10), amberMat);
-      funnel.position.set(50, 26.5, fz);
-      shipModelGroup.add(funnel);
-      for (let pIdx = 0; pIdx < 3; pIdx++) {
-        const plume = new THREE.Mesh(new THREE.CylinderGeometry(1.1 + pIdx * 0.65, 0.8 + pIdx * 0.4, 2.6, 8), exhaustMat);
-        plume.position.set(50 + pIdx * 1.5, 30.2 + pIdx * 2.4, fz);
-        shipModelGroup.add(plume);
-        exhaustPlumes.push({ mesh: plume, baseY: 30.2 + pIdx * 2.4, baseX: 50 + pIdx * 1.5, phase: pIdx * 1.3 });
-      }
-    });
+    const upperHull = new THREE.Mesh(new THREE.BoxGeometry(122, 5.2, 24), navyHullMat);
+    upperHull.position.set(0, 5.4, 0);
+    shipModelGroup.add(upperHull);
 
-    // ISO Containers
-    const colors = [0x0284c7, 0xd97706, 0x059669, 0x991b1b, 0x7c3aed];
+    const bowBlock = new THREE.Mesh(new THREE.BoxGeometry(18, 3.2, 23.5), navyHullMat);
+    bowBlock.position.set(-55, 9.2, 0);
+    shipModelGroup.add(bowBlock);
+
+    const cargoDeck = new THREE.Mesh(new THREE.BoxGeometry(92, 0.6, 21.5), deckGreyMat);
+    cargoDeck.position.set(-2, 8.2, 0);
+    shipModelGroup.add(cargoDeck);
+
+    // Foredeck Container Stacks visible over the bow sill
+    const isoColors = [0x0284c7, 0xd97706, 0x059669, 0x991b1b, 0x7c3aed];
     [-36, -24, -12, 0, 12, 24].forEach((bx, bIdx) => {
       [-6.5, 0, 6.5].forEach((rz, rIdx) => {
         for (let tier = 0; tier < 2; tier++) {
-          const cMesh = new THREE.Mesh(new THREE.BoxGeometry(11.2, 3.2, 3.2), new THREE.MeshLambertMaterial({ color: colors[(bIdx + rIdx + tier) % colors.length] }));
+          const cMesh = new THREE.Mesh(
+            new THREE.BoxGeometry(11.2, 3.2, 3.2),
+            new THREE.MeshLambertMaterial({ color: isoColors[(bIdx + rIdx + tier) % isoColors.length] })
+          );
           cMesh.position.set(bx, 10.1 + tier * 3.25, rz);
           shipModelGroup.add(cMesh);
         }
       });
     });
 
-    // Own-Ship Nav Lights
-    const shipLights = [];
-    const pLight = new THREE.PointLight(0xff0000, 0, 80); pLight.position.set(12, 12, -4);
-    const sLight = new THREE.PointLight(0x00ff00, 0, 80); sLight.position.set(12, 12, 4);
-    const mLight = new THREE.PointLight(0xffffff, 0, 120); mLight.position.set(-15, 14, 0);
-    playerGroup.add(pLight, sLight, mLight);
-    shipLights.push(pLight, sLight, mLight);
+    // Hull-coupled Bridge Camera Node (exact position from ManualVesselSim)
+    const bridgeCamNode = new THREE.Object3D();
+    bridgeCamNode.position.set(0, 8.1, 3.8);
+    hullTiltGroup.add(bridgeCamNode);
 
-    // --- 5. Dynamic Hazards ---
-    const hazardGroup = new THREE.Group();
-    hazardGroup.position.z = 80; // Stand-off distance for preview
-    scene.add(hazardGroup);
+    // 5. Checkpoint Landmarks Ahead of the Bow (-Z direction)
+    const checkpointGroup = new THREE.Group();
+    checkpointGroup.position.set(0, 0, -145);
+    scene.add(checkpointGroup);
 
-    // A. Crossing Vessel
-    const crossingGroup = new THREE.Group();
-    const aiHull = new THREE.Mesh(new THREE.BoxGeometry(5, 3, 20), new THREE.MeshPhongMaterial({ color: 0x880000 }));
-    aiHull.position.y = 1.5;
-    const aiHullTop = new THREE.Mesh(new THREE.BoxGeometry(5.2, 3, 20), navyMat);
-    aiHullTop.position.y = 4.5;
-    const aiSuper = new THREE.Mesh(new THREE.BoxGeometry(4.8, 6, 4), whiteMat);
-    aiSuper.position.set(0, 9, -5);
-    crossingGroup.add(aiHull, aiHullTop, aiSuper);
-    
-    const cxPLight = new THREE.PointLight(0xff0000, 0, 80); cxPLight.position.set(-2.8, 11, -5);
-    const cxSLight = new THREE.PointLight(0x00ff00, 0, 80); cxSLight.position.set(2.8, 11, -5);
-    const cxMLight = new THREE.PointLight(0xffffff, 0, 120); cxMLight.position.set(0, 16, 2);
-    crossingGroup.add(cxPLight, cxSLight, cxMLight);
-    shipLights.push(cxPLight, cxSLight, cxMLight); // Group together for day/night toggle
-    
-    crossingGroup.rotation.y = Math.PI / 4;
-    crossingGroup.position.x = -40;
-    hazardGroup.add(crossingGroup);
-
-    // Head-On Situation
-    const headOnGroup = crossingGroup.clone();
-    headOnGroup.rotation.y = Math.PI; // Reciprocal heading (facing own-ship)
-    headOnGroup.position.x = 0;
-    hazardGroup.add(headOnGroup);
-
-    // Overtaking Situation
-    const overtakingGroup = crossingGroup.clone();
-    overtakingGroup.rotation.y = 0; // Same heading
-    overtakingGroup.position.x = 0;
-    hazardGroup.add(overtakingGroup);
-    
-    // Restricted Maneuverability
-    const restrictedGroup = crossingGroup.clone();
-    restrictedGroup.rotation.y = Math.PI / 8;
-    restrictedGroup.position.x = 25;
-    // Add vertical Red-White-Red lights
-    const restrictR1 = new THREE.PointLight(0xff0000, 0, 60); restrictR1.position.set(0, 19, 0);
-    const restrictW = new THREE.PointLight(0xffffff, 0, 60); restrictW.position.set(0, 21, 0);
-    const restrictR2 = new THREE.PointLight(0xff0000, 0, 60); restrictR2.position.set(0, 23, 0);
-    restrictedGroup.add(restrictR1, restrictW, restrictR2);
-    shipLights.push(restrictR1, restrictW, restrictR2);
-    hazardGroup.add(restrictedGroup);
-
-    // B. Shallow Reef
-    const reefGroup = new THREE.Group();
-    const rockMat = new THREE.MeshPhongMaterial({ color: 0x1e293b, flatShading: true });
-    for(let i=0; i<5; i++) {
-      const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(8, 0), rockMat);
-      rock.position.set((Math.random()-0.5)*30, -2, (Math.random()-0.5)*10);
-      rock.rotation.set(Math.random()*Math.PI, Math.random()*Math.PI, 0);
-      reefGroup.add(rock);
-    }
-    const beaconSpheres = [];
-    [-1, 1].forEach(i => {
+    // Checkpoint 1: Fairway Channel Buoys (Port Green / Starboard Red)
+    const buoyGroup = new THREE.Group();
+    const buoyRedMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+    const buoyGreenMat = new THREE.MeshBasicMaterial({ color: 0x2ecc71 });
+    [
+      { x: -34, z: 20, isGreen: true },
+      { x: 34, z: 20, isGreen: false },
+      { x: -34, z: -65, isGreen: true },
+      { x: 34, z: -65, isGreen: false },
+    ].forEach((b) => {
       const bGrp = new THREE.Group();
-      bGrp.add(new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 8), new THREE.MeshPhongMaterial({ color: 0x94a3b8 })).translateY(4));
-      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.8), new THREE.MeshBasicMaterial({ color: 0xf59e0b }));
-      lamp.position.y = 8;
-      const lght = new THREE.PointLight(0xf59e0b, 0, 60);
-      lamp.add(lght);
-      lamp.userData.light = lght;
-      bGrp.add(lamp);
-      bGrp.position.x = i * 12;
-      reefGroup.add(bGrp);
-      beaconSpheres.push(lamp);
+      bGrp.position.set(b.x, 0, b.z);
+      const mat = b.isGreen ? buoyGreenMat : buoyRedMat;
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.4, 2.2, 10), mat);
+      base.position.y = 1.0;
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.85, 8, 8), mat);
+      lamp.position.y = 2.7;
+      bGrp.add(base, lamp);
+      buoyGroup.add(bGrp);
     });
-    hazardGroup.add(reefGroup);
+    checkpointGroup.add(buoyGroup);
 
-    // C. Harbor Breakwaters
-    const harborGroup = new THREE.Group();
-    const moleMat = new THREE.MeshPhongMaterial({ color: 0x334155 });
-    harborGroup.add(new THREE.Mesh(new THREE.BoxGeometry(40, 6, 10), moleMat).translateY(2).translateX(-35));
-    harborGroup.add(new THREE.Mesh(new THREE.BoxGeometry(40, 6, 10), moleMat).translateY(2).translateX(35));
-    harborGroup.add(new THREE.Mesh(new THREE.CylinderGeometry(2, 3, 15), whiteMat).translateY(9).translateX(-15));
-    harborGroup.add(new THREE.Mesh(new THREE.CylinderGeometry(2, 3, 15), whiteMat).translateY(9).translateX(15));
-    
-    const harborLights = [];
-    const pLantern = new THREE.PointLight(0xff0000, 0, 80); pLantern.position.set(-15, 17.5, 0);
-    const pMesh = new THREE.Mesh(new THREE.SphereGeometry(0.8), new THREE.MeshBasicMaterial({color: 0xff0000}));
-    pMesh.position.copy(pLantern.position);
-    harborGroup.add(pLantern, pMesh);
-    harborLights.push({ light: pLantern, mesh: pMesh, colorHex: 0xff0000 });
+    // Checkpoint 2: Reef Cape Shoal & Flashing Amber Beacon
+    const reefGroup = new THREE.Group();
+    const rockMat = new THREE.MeshLambertMaterial({ color: 0x475569, flatShading: true });
+    const islandVegMat = new THREE.MeshLambertMaterial({ color: 0x1e4620, flatShading: true });
+    const capeBase = new THREE.Mesh(new THREE.DodecahedronGeometry(34, 1), rockMat);
+    capeBase.scale.set(1.4, 0.55, 1.25);
+    capeBase.position.set(-42, 2.5, -10);
+    const capeTop = new THREE.Mesh(new THREE.DodecahedronGeometry(22, 1), islandVegMat);
+    capeTop.scale.set(1.25, 0.5, 1.2);
+    capeTop.position.set(-42, 9, -10);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.55, 6.5, 8), funnelAmberMat);
+    pole.position.set(-10, 4.5, -10);
+    const beaconFlashMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(1.3, 8, 8), beaconFlashMat);
+    lamp.position.set(-10, 8.5, -10);
+    reefGroup.add(capeBase, capeTop, pole, lamp);
+    checkpointGroup.add(reefGroup);
 
-    const sLantern = new THREE.PointLight(0x00ff00, 0, 80); sLantern.position.set(15, 17.5, 0);
-    const sMesh = new THREE.Mesh(new THREE.SphereGeometry(0.8), new THREE.MeshBasicMaterial({color: 0x00ff00}));
-    sMesh.position.copy(sLantern.position);
-    harborGroup.add(sLantern, sMesh);
-    harborLights.push({ light: sLantern, mesh: sMesh, colorHex: 0x00ff00 });
-    hazardGroup.add(harborGroup);
+    // Checkpoint 3: Crossing Commercial Steamer (COLREGs Rule 15)
+    const steamerGroup = new THREE.Group();
+    const sRed = new THREE.Mesh(new THREE.BoxGeometry(8.5, 2.8, 38), redBootMat);
+    sRed.position.y = 0.8;
+    const sWhite = new THREE.Mesh(new THREE.BoxGeometry(9.0, 3.6, 40), whiteSuperMat);
+    sWhite.position.y = 4.0;
+    const sBridge = new THREE.Mesh(new THREE.BoxGeometry(7.2, 3.8, 22), whiteSuperMat);
+    sBridge.position.set(0, 7.5, 2.5);
+    steamerGroup.add(sRed, sWhite, sBridge);
+    [0, 6.5].forEach((fz) => {
+      const funnel = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.2, 4.8, 12), funnelAmberMat);
+      funnel.position.set(0, 10.5, fz);
+      steamerGroup.add(funnel);
+    });
+    steamerGroup.rotation.y = Math.PI / 2;
+    steamerGroup.position.set(-45, 0, -15);
+    checkpointGroup.add(steamerGroup);
 
-    // --- 6. Controls & Camera ---
-    let phi = Math.PI / 2.8;
-    let theta = -Math.PI / 1.15; // Port quarter
-    let radius = 85;
-    const cameraTarget = new THREE.Vector3(0, 8, 30);
-    let isDragging = false;
-    let lastMouse = { x: 0, y: 0 };
+    // Checkpoint 4: Twin Harbor Breakwater Lighthouses
+    const breakwaterGroup = new THREE.Group();
+    [-46, 46].forEach((lx) => {
+      const lh = new THREE.Group();
+      lh.position.set(lx, 0, -25);
+      const baseRock = new THREE.Mesh(new THREE.DodecahedronGeometry(10, 1), rockMat);
+      baseRock.scale.set(1.4, 0.5, 1.4);
+      baseRock.position.y = 1.5;
+      const lower = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 4.0, 14, 12), whiteSuperMat);
+      lower.position.y = 9;
+      const upper = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.2, 10, 12), redBootMat);
+      upper.position.y = 21;
+      const lantern = new THREE.Mesh(
+        new THREE.CylinderGeometry(2.2, 2.2, 4.5, 12),
+        new THREE.MeshBasicMaterial({ color: 0xfef08a })
+      );
+      lantern.position.y = 28.5;
+      lh.add(baseRock, lower, upper, lantern);
+      breakwaterGroup.add(lh);
+    });
+    for (let bx = -32; bx <= 32; bx += 16) {
+      const entryBuoy = new THREE.Mesh(new THREE.SphereGeometry(1.1, 8, 8), buoyGreenMat);
+      entryBuoy.position.set(bx, 0.6, -25);
+      breakwaterGroup.add(entryBuoy);
+    }
+    checkpointGroup.add(breakwaterGroup);
 
-    const onMouseDown = (e) => { isDragging = true; lastMouse = { x: e.clientX, y: e.clientY }; };
-    const onMouseUp = () => { isDragging = false; };
-    const onMouseMove = (e) => {
-      if (!isDragging) return;
-      theta -= (e.clientX - lastMouse.x) * 0.005;
-      phi -= (e.clientY - lastMouse.y) * 0.005;
-      phi = Math.max(0.1, Math.min(Math.PI / 2 - 0.05, phi));
-      lastMouse = { x: e.clientX, y: e.clientY };
-    };
-    const onWheel = (e) => {
-      e.preventDefault();
-      radius = Math.max(30, Math.min(150, radius + e.deltaY * 0.05));
-    };
-
-    container.addEventListener('mousedown', onMouseDown);
-    window.addEventListener('mouseup', onMouseUp);
-    window.addEventListener('mousemove', onMouseMove);
-    container.addEventListener('wheel', onWheel, { passive: false });
-
-    // --- 7. Animation Loop ---
+    // 6. 60fps Animation Loop (Bridge POV + Live Weather + Active Checkpoint)
     const clock = new THREE.Clock();
     let frameId;
     let currentWaveAmp = 0.4;
@@ -262,61 +252,75 @@ export default function ScenarioPreview3D({ weather, timeOfDay, hazardType }) {
 
     const animate = () => {
       const dt = Math.min(clock.getDelta(), 0.05);
-      const time = clock.getElapsedTime();
-      const p = propsRef.current;
-      const isDay = p.timeOfDay === 'Day';
+      const elapsed = clock.getElapsedTime();
+      const { weather: curW, checkpoint: curCp } = propsRef.current;
 
-      // Weather & Lighting Interpolation
-      let baseHemi = 1.05, baseDir = 1.35, baseSky = 0x5da9e9, fogDen = 0.00065;
-      let targetWaveAmp = 0.4, waterColor = 0x1570bf, rainOpacity = 0.0;
+      let skyHex = 0x5da9e9;
+      let fogDen = 0.00065;
+      let targetWaveAmp = 0.4;
+      let waterHex = 0x1570bf;
+      let rainOp = 0.0;
+      let dirInt = 1.35;
+      let hemiInt = 1.05;
 
-      if (p.weather === 'Deteriorating') {
-        baseSky = 0x3b4d5e; fogDen = 0.0011; baseDir = 0.95;
-        targetWaveAmp = 0.8; waterColor = 0x244c66; rainOpacity = 0.35;
-      } else if (p.weather === 'Cyclone Imminent') {
-        baseSky = 0x0f1a26; fogDen = 0.0016; baseDir = 0.75; baseHemi = 0.65;
-        targetWaveAmp = 1.4; waterColor = 0x0f293d; rainOpacity = 0.70;
+      if (curW === 'Deteriorating') {
+        skyHex = 0x3b4d5e;
+        fogDen = 0.0011;
+        targetWaveAmp = 0.8;
+        waterHex = 0x244c66;
+        rainOp = 0.35;
+        dirInt = 1.0;
+        hemiInt = 0.85;
+      } else if (curW === 'Cyclone Imminent') {
+        skyHex = 0x0f1a26;
+        fogDen = 0.0016;
+        targetWaveAmp = 1.4;
+        waterHex = 0x0f293d;
+        rainOp = 0.7;
+        dirInt = 0.75;
+        hemiInt = 0.65;
       }
 
-      const currentSky = isDay ? baseSky : 0x0a101d;
-      hemiLight.intensity = isDay ? baseHemi : 0.2;
-      dirLight.intensity = isDay ? baseDir : 0.05;
-      scene.background.lerp(new THREE.Color(currentSky), 0.05);
-      scene.fog.color.lerp(new THREE.Color(currentSky), 0.05);
-      scene.fog.density += (fogDen - scene.fog.density) * 0.05;
-      
-      waterMat.color.lerp(new THREE.Color(isDay ? waterColor : 0x06111f), 0.05);
-      currentWaveAmp += (targetWaveAmp - currentWaveAmp) * 0.05;
-      rainMat.opacity += (rainOpacity - rainMat.opacity) * 0.05;
+      dirLight.intensity = dirInt;
+      hemiLight.intensity = hemiInt;
+      scene.background.lerp(new THREE.Color(skyHex), 0.06);
+      scene.fog.color.lerp(new THREE.Color(skyHex), 0.06);
+      scene.fog.density += (fogDen - scene.fog.density) * 0.06;
+      waterMat.color.lerp(new THREE.Color(waterHex), 0.06);
+      currentWaveAmp += (targetWaveAmp - currentWaveAmp) * 0.06;
+      rainMat.opacity += (rainOp - rainMat.opacity) * 0.06;
 
-      // Treadmill & Water Vertices
-      waveOffsetZ += (14.2 * 0.55) * dt * 10;
+      // Forward Ocean Scroll
+      waveOffsetZ -= 14.0 * dt;
       const pos = waterGeo.attributes.position;
       for (let i = 0; i < pos.count; i++) {
         const wx = pos.getX(i);
         const wz = pos.getZ(i) + waveOffsetZ;
-        const y = Math.sin(wx*0.024 + wz*0.019 + time*OMEGA_LONG)*(currentWaveAmp*0.62) +
-                  Math.cos(wx*0.041 - wz*0.053 + time*OMEGA_MID)*(currentWaveAmp*0.31) +
-                  Math.sin((wx+wz)*0.11 + time*OMEGA_CHOP)*(currentWaveAmp*0.12);
+        const y =
+          Math.sin(wx * 0.024 + wz * 0.019 + elapsed * OMEGA_LONG) * (currentWaveAmp * 0.62) +
+          Math.cos(wx * 0.041 - wz * 0.053 + elapsed * OMEGA_MID) * (currentWaveAmp * 0.31) +
+          Math.sin((wx + wz) * 0.11 + elapsed * OMEGA_CHOP) * (currentWaveAmp * 0.12);
         pos.setY(i, y);
       }
       pos.needsUpdate = true;
 
-      // Ship Kinematics & Animations
-      radar.rotation.y = time * 4.2;
-      hullTiltGroup.rotation.z = Math.sin(time * OMEGA_LONG) * (currentWaveAmp * 1.5) * (Math.PI/180);
-      hullTiltGroup.rotation.x = Math.cos(time * OMEGA_MID) * (currentWaveAmp * 1.2) * (Math.PI/180);
-      hullTiltGroup.position.y = Math.sin(time * OMEGA_LONG + 0.4) * (currentWaveAmp * 0.4);
+      // Hull Buoyancy Roll & Pitch
+      const rollAmp = curW === 'Cyclone Imminent' ? 4.2 : curW === 'Deteriorating' ? 2.2 : 0.9;
+      hullTiltGroup.rotation.z = Math.sin(elapsed * OMEGA_LONG) * rollAmp * (Math.PI / 180);
+      hullTiltGroup.rotation.x = Math.cos(elapsed * OMEGA_MID) * (rollAmp * 0.55) * (Math.PI / 180);
+      hullTiltGroup.position.y =
+        Math.sin(elapsed * OMEGA_LONG + 0.4) * (currentWaveAmp * 0.34) +
+        Math.cos(elapsed * OMEGA_MID) * (currentWaveAmp * 0.18);
 
-      exhaustPlumes.forEach((ep) => {
-        const cycle = ((time * 2.0 + ep.phase) % 3.0) / 3.0;
-        ep.mesh.position.y = ep.baseY + cycle * 6.0;
-        ep.mesh.position.x = ep.baseX + cycle * 4.5;
-        const s = 1.0 + cycle * 0.85;
-        ep.mesh.scale.set(s, 1.0 + cycle * 0.45, s);
+      // Clouds & Rain
+      clouds.forEach((cl) => {
+        cl.relX += cl.speedX * dt;
+        cl.relZ += cl.speedZ * dt;
+        if (cl.relX > 220) cl.relX = -220;
+        if (cl.relZ > 40) cl.relZ = -280;
+        cl.group.position.set(cl.relX, cl.relY, cl.relZ);
       });
 
-      // Animate Rain
       if (rainMat.opacity > 0.01) {
         const rPos = rainGeo.attributes.position;
         for (let i = 1; i < rPos.count * 3; i += 3) {
@@ -326,44 +330,27 @@ export default function ScenarioPreview3D({ weather, timeOfDay, hazardType }) {
         rPos.needsUpdate = true;
       }
 
-      // Hazard Toggling & Steamer Movement
-      crossingGroup.visible = (p.hazardType === 'Crossing Vessel');
-      headOnGroup.visible = (p.hazardType === 'Head-On Situation');
-      overtakingGroup.visible = (p.hazardType === 'Overtaking Situation');
-      restrictedGroup.visible = (p.hazardType === 'Restricted Maneuverability');
-      reefGroup.visible = (p.hazardType === 'Shallow Reef');
-      harborGroup.visible = (p.hazardType === 'Harbor Breakwaters');
+      // Beacon Flash & Checkpoint Visibility
+      const flashOn = Math.floor(elapsed * 4) % 2 === 0;
+      beaconFlashMat.color.setHex(flashOn ? 0xfacc15 : 0x422006);
 
-      const activeSteamer = [crossingGroup, headOnGroup, overtakingGroup, restrictedGroup].find(g => g.visible);
-      if (activeSteamer) {
-        if (p.hazardType === 'Crossing Vessel') {
-            activeSteamer.position.x += 12 * dt;
-            if (activeSteamer.position.x > 60) activeSteamer.position.x = -60;
-        } else if (p.hazardType === 'Restricted Maneuverability') {
-            activeSteamer.position.x += 3 * dt;
-        }
-        activeSteamer.position.y = Math.sin(time * 2) * 0.3;
+      buoyGroup.visible = curCp.includes('Sector 1');
+      reefGroup.visible = curCp.includes('Sector 2');
+      steamerGroup.visible = curCp.includes('Sector 3');
+      breakwaterGroup.visible = curCp.includes('Sector 4');
+
+      if (steamerGroup.visible) {
+        steamerGroup.position.x += 11 * dt;
+        if (steamerGroup.position.x > 65) steamerGroup.position.x = -65;
       }
 
-      // Nav Lights Toggle
-      shipLights.forEach(l => l.intensity = isDay ? 0 : 1.5);
-      const flashOn = (time % 2.0) < 1.0;
-      beaconSpheres.forEach(sphere => {
-        const isOn = !isDay && flashOn;
-        sphere.material.color.setHex(isOn ? 0xf59e0b : 0x451a03);
-        if (sphere.userData.light) sphere.userData.light.intensity = isOn ? 2 : 0;
-      });
-      harborLights.forEach(hl => {
-        const isOn = !isDay && flashOn;
-        hl.light.intensity = isOn ? 2 : 0;
-        hl.mesh.material.color.setHex(isOn ? hl.colorHex : 0x222222);
-      });
-
-      // Camera Orbit Update
-      camera.position.x = cameraTarget.x + radius * Math.sin(phi) * Math.sin(theta);
-      camera.position.y = cameraTarget.y + radius * Math.cos(phi);
-      camera.position.z = cameraTarget.z + radius * Math.sin(phi) * Math.cos(theta);
-      camera.lookAt(cameraTarget);
+      // Lock Camera to Bridge POV (matching ManualVesselSim Mode 2)
+      const camPos = new THREE.Vector3();
+      const camQuat = new THREE.Quaternion();
+      bridgeCamNode.getWorldPosition(camPos);
+      bridgeCamNode.getWorldQuaternion(camQuat);
+      camera.position.copy(camPos);
+      camera.quaternion.copy(camQuat);
 
       renderer.render(scene, camera);
       frameId = requestAnimationFrame(animate);
@@ -371,6 +358,7 @@ export default function ScenarioPreview3D({ weather, timeOfDay, hazardType }) {
     animate();
 
     const onResize = () => {
+      if (!container) return;
       camera.aspect = container.clientWidth / container.clientHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(container.clientWidth, container.clientHeight);
@@ -379,10 +367,6 @@ export default function ScenarioPreview3D({ weather, timeOfDay, hazardType }) {
 
     return () => {
       cancelAnimationFrame(frameId);
-      container.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('mouseup', onMouseUp);
-      window.removeEventListener('mousemove', onMouseMove);
-      container.removeEventListener('wheel', onWheel);
       window.removeEventListener('resize', onResize);
       waterGeo.dispose();
       waterMat.dispose();
@@ -390,23 +374,187 @@ export default function ScenarioPreview3D({ weather, timeOfDay, hazardType }) {
     };
   }, []);
 
+  const weatherBadge =
+    weather === 'Cyclone Imminent' ? 'Storm' : weather === 'Deteriorating' ? 'Rough' : 'Calm';
+
   return (
-    <div style={{
-      position: 'relative', width: '100%', height: '380px', marginTop: '20px',
-      borderRadius: '12px', border: '1px solid rgba(56, 189, 248, 0.3)',
-      overflow: 'hidden', backgroundColor: '#050811'
-    }}>
-      <div style={{
-        position: 'absolute', top: 12, left: 12,
-        background: 'rgba(10, 14, 23, 0.85)', backdropFilter: 'blur(8px)',
-        border: '1px solid rgba(56, 189, 248, 0.4)', borderRadius: '99px',
-        padding: '5px 12px', fontSize: '10px', fontWeight: 'bold',
-        color: '#38bdf8', zIndex: 10, fontFamily: 'monospace', pointerEvents: 'none'
-      }}>
-        <span style={{ display: 'inline-block', width: 6, height: 6, background: '#ef4444', borderRadius: '50%', marginRight: 6, animation: 'pulse 2s infinite' }} />
-        LIVE 3D INSPECTOR
+    <div
+      style={{
+        position: 'relative',
+        width: '100%',
+        height: '250px',
+        marginTop: '12px',
+        borderRadius: '10px',
+        border: '1px solid rgba(130, 160, 255, 0.25)',
+        overflow: 'hidden',
+        backgroundColor: '#050811',
+      }}
+    >
+      {/* Top-Left Preview Pill */}
+      <div
+        style={{
+          position: 'absolute',
+          top: 10,
+          left: 12,
+          background: 'rgba(10, 14, 23, 0.86)',
+          backdropFilter: 'blur(8px)',
+          border: '1px solid rgba(130, 160, 255, 0.35)',
+          borderRadius: '999px',
+          padding: '4px 11px',
+          fontSize: '9.5px',
+          fontWeight: 700,
+          color: '#82a0ff',
+          zIndex: 12,
+          fontFamily: "'Space Mono', monospace",
+          pointerEvents: 'none',
+        }}
+      >
+        BRIDGE POV • {weatherBadge.toUpperCase()}
+        {checkpoint ? ` • ${checkpoint.split(':')[0].toUpperCase()}` : ''}
       </div>
-      <div ref={mountRef} style={{ width: '100%', height: '100%', cursor: 'grab' }} />
+
+      {/* Three.js Bridge Canvas */}
+      <div ref={mountRef} style={{ width: '100%', height: '100%' }} />
+
+      {/* Diegetic Panoramic Wheelhouse Overlay (Scaled for Preview Card) */}
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          zIndex: 10,
+          pointerEvents: 'none',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+        }}
+      >
+        {/* Ceiling Visor */}
+        <div
+          style={{
+            width: '100%',
+            height: '6%',
+            background: 'linear-gradient(180deg, #060c16 0%, #0b121e 80%, #131f30 100%)',
+            borderBottom: '1px solid #1e2d42',
+          }}
+        />
+
+        {/* Triple Window Frame */}
+        <div style={{ flex: 1, display: 'flex' }}>
+          <div style={{ width: '2%', background: '#0b1320' }} />
+          <div
+            style={{
+              flex: 1,
+              background: 'linear-gradient(135deg, rgba(56, 189, 248, 0.04) 0%, transparent 45%)',
+              borderLeft: '1px solid rgba(255,255,255,0.07)',
+            }}
+          />
+          <div style={{ width: '4px', background: '#162234' }} />
+          <div
+            style={{
+              flex: 2.2,
+              background: 'linear-gradient(135deg, rgba(56, 189, 248, 0.04) 0%, transparent 45%)',
+            }}
+          />
+          <div style={{ width: '4px', background: '#162234' }} />
+          <div
+            style={{
+              flex: 1,
+              background: 'linear-gradient(135deg, rgba(56, 189, 248, 0.04) 0%, transparent 45%)',
+              borderRight: '1px solid rgba(255,255,255,0.07)',
+            }}
+          />
+          <div style={{ width: '2%', background: '#0b1320' }} />
+        </div>
+
+        {/* Lower Bridge Console Ledge & Mini Helm Wheel */}
+        <div
+          style={{
+            width: '100%',
+            height: '22%',
+            background: 'linear-gradient(180deg, #1a2538 0%, #111827 100%)',
+            borderTop: '2px solid #2a3d55',
+            position: 'relative',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '0 14px',
+          }}
+        >
+          {/* Mini Radar Scope */}
+          <div
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: '50%',
+              background: 'radial-gradient(circle, rgba(14, 34, 56, 0.9) 0%, #040a14 100%)',
+              border: '1px solid rgba(56, 189, 248, 0.35)',
+              position: 'relative',
+            }}
+          >
+            <div
+              style={{
+                position: 'absolute',
+                left: '50%',
+                top: '50%',
+                width: 3,
+                height: 3,
+                borderRadius: '50%',
+                background: '#fff',
+                transform: 'translate(-50%, -50%)',
+              }}
+            />
+          </div>
+
+          {/* Center Mini Helm Wheel */}
+          <div
+            style={{
+              position: 'absolute',
+              left: '50%',
+              bottom: -24,
+              transform: 'translateX(-50%)',
+              width: 96,
+              height: 96,
+            }}
+          >
+            <svg viewBox="0 0 200 200" style={{ width: '100%', height: '100%' }}>
+              <circle cx="100" cy="100" r="88" fill="none" stroke="#0d1420" strokeWidth="18" />
+              <circle cx="100" cy="100" r="88" fill="none" stroke="#334155" strokeWidth="2" />
+              <line x1="100" y1="14" x2="100" y2="186" stroke="#64748b" strokeWidth="11" strokeLinecap="round" />
+              <line x1="14" y1="100" x2="186" y2="100" stroke="#64748b" strokeWidth="11" strokeLinecap="round" />
+              <line x1="38" y1="38" x2="162" y2="162" stroke="#64748b" strokeWidth="11" strokeLinecap="round" />
+              <line x1="38" y1="162" x2="162" y2="38" stroke="#64748b" strokeWidth="11" strokeLinecap="round" />
+              <circle cx="100" cy="100" r="22" fill="#1e293b" />
+              <circle cx="100" cy="100" r="9" fill="none" stroke="#facc15" strokeWidth="2.5" />
+            </svg>
+          </div>
+
+          {/* Mini Gyro & Telegraphs */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div
+              style={{
+                width: 30,
+                height: 30,
+                borderRadius: '50%',
+                background: '#0d1420',
+                border: '2px solid #334155',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: 8,
+                fontWeight: 700,
+                color: '#ef4444',
+                fontFamily: "'Space Mono', monospace",
+              }}
+            >
+              N
+            </div>
+            <div style={{ display: 'flex', gap: 3 }}>
+              <div style={{ width: 6, height: 24, background: '#facc15', borderRadius: 2 }} />
+              <div style={{ width: 6, height: 24, background: '#facc15', borderRadius: 2 }} />
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

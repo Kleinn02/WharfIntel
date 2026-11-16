@@ -217,26 +217,26 @@ const PortClearance3D = ({
       const t = clock.getElapsedTime();
       const { activeStep: step, xrayProgress: scanPct } = stateRef.current;
 
-      // Target Z Position by Ticket Stage
-      let targetTruckZ = 14; // TKT-01 & TKT-02: Weighbridge pad in front of scanner
-      if (step === 3) {
-        // TKT-03: Centered inside NII X-Ray Portal Archway
-        targetTruckZ = 1.5 - (scanPct / 100) * 3.0;
-      } else if (step >= 4) {
-        // TKT-04 & TKT-05: Cleared forward into Export Yard / Quayside staging
+      // Target Z Position by 3-Stage Clearance Flow
+      let targetTruckZ = 14; // Stage 1 (Idle): Weighbridge pad in front of NII scanner
+      if (step === 1) {
+        // Moves through NII X-Ray Portal Archway as scan progresses 0 -> 100%
+        targetTruckZ = scanPct > 0 ? 1.5 - (scanPct / 100) * 3.0 : 12.0;
+      } else {
+        // Stage 2 & Stage 3: Cleared forward into Export Yard / Berth 02 Quayside staging
         targetTruckZ = -13;
       }
       truckRig.position.z = THREE.MathUtils.lerp(truckRig.position.z, targetTruckZ, 3.2 * dt);
 
-      // Laser Guides on Weighbridge (Active during TKT-01 & TKT-02)
-      laserMat.opacity = step <= 2 ? 0.55 + Math.sin(t * 5) * 0.3 : 0.12;
+      // Laser Guides on Weighbridge (Active during Stage 1 pre-scan)
+      laserMat.opacity = step === 1 && scanPct < 100 ? 0.55 + Math.sin(t * 5) * 0.3 : 0.12;
 
-      // X-Ray Transparency & Scanning Plane Animation (Active during TKT-03)
-      if (step === 3) {
+      // X-Ray Transparency & Scanning Plane Animation (Active during Stage 1)
+      if (step === 1) {
         const norm = Math.max(0, Math.min(1, scanPct / 100));
-        scanPlaneMat.opacity = scanPct > 0 && scanPct < 100 ? 0.32 : 0.12;
+        scanPlaneMat.opacity = scanPct > 0 && scanPct < 100 ? 0.34 : 0.08;
         scanPlane.position.z = 6.5 - norm * 13.0;
-        const targetOpacity = 1.0 - norm * 0.78; // Interpolates 1.0 -> 0.22
+        const targetOpacity = 1.0 - norm * 0.78;
         containerMat.opacity = THREE.MathUtils.lerp(containerMat.opacity, targetOpacity, 6 * dt);
         wireMat.opacity = THREE.MathUtils.lerp(wireMat.opacity, 0.2 + norm * 0.75, 6 * dt);
       } else {
@@ -245,24 +245,16 @@ const PortClearance3D = ({
         wireMat.opacity = THREE.MathUtils.lerp(wireMat.opacity, 0.15, 4 * dt);
       }
 
-      // Camera Director Framing per Ticket
+      // Camera Director Framing per Stage
       const desiredCamPos = new THREE.Vector3();
       const desiredLook = new THREE.Vector3();
 
       if (step === 1) {
-        // Focus on Tractor Cab & Weighbridge Sensors (Shifted up to center container)
-        desiredCamPos.set(9.5 + Math.sin(t * 0.35) * 1.8, 7.2, truckRig.position.z - 10.5);
-        desiredLook.set(0, 3.6, truckRig.position.z - 4.5);
-      } else if (step === 2) {
-        // Orbit Rear Container Doors & Seal Inspection (Shifted up)
-        desiredCamPos.set(9.2 + Math.cos(t * 0.4) * 2.2, 7.8, truckRig.position.z + 13.5);
-        desiredLook.set(0, 3.8, truckRig.position.z + 4.5);
-      } else if (step === 3) {
-        // Frame Whole BOC X-Ray Portal Archway & Translucent Cargo (Shifted up)
+        // Frame Weighbridge & BOC X-Ray Portal Archway
         desiredCamPos.set(13.5 + Math.sin(t * 0.3) * 2.0, 9.2, 9.5);
-        desiredLook.set(0, 4.4, 0);
+        desiredLook.set(0, 4.4, scanPct > 0 ? 0 : 6.5);
       } else {
-        // Export Yard / Berth Staging Overview (Shifted up for better vertical framing)
+        // Export Yard / Berth 02 Staging Overview
         desiredCamPos.set(14.0 + Math.sin(t * 0.3) * 2.0, 9.8, truckRig.position.z + 11.0);
         desiredLook.set(0, 4.0, truckRig.position.z + 1.5);
       }
@@ -285,14 +277,10 @@ const PortClearance3D = ({
 
   const stageLabel =
     activeStep === 1
-      ? 'TKT-01 // WEIGHBRIDGE & OCR SENSOR ALIGNMENT'
+      ? `STAGE 01 // GATE VGM & BOC X-RAY SCAN (${xrayProgress}%)`
       : activeStep === 2
-      ? 'TKT-02 // CONTAINER SEAL & EDI MANIFEST AUDIT'
-      : activeStep === 3
-      ? `TKT-03 // BOC NII X-RAY SCAN (${xrayProgress}%)`
-      : activeStep === 4
-      ? 'TKT-04 // EXPORT ZONE MIN-HEAP STAGING'
-      : 'TKT-05 // BERTH 02 QUAYSIDE DISPATCH READY';
+      ? 'STAGE 02 // EXPORT ZONE MIN-HEAP STAGING'
+      : 'STAGE 03 // BERTH 02 QUAYSIDE DISPATCH READY';
 
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%' }}>
@@ -332,7 +320,7 @@ const PortClearance3D = ({
             fontFamily: "'Space Mono', monospace",
             fontSize: 9.5,
             fontWeight: 700,
-            color: activeStep === 3 ? '#2ecc71' : '#facc15'
+            color: activeStep === 1 ? '#2ecc71' : '#facc15'
           }}
         >
           {teuCount} TEU
@@ -359,7 +347,7 @@ const PortClearance3D = ({
             fontFamily: "'Space Mono', monospace",
             fontSize: 9.5,
             fontWeight: 700,
-            color: activeStep === 3 ? '#2ecc71' : '#38bdf8',
+            color: activeStep === 1 ? '#2ecc71' : '#38bdf8',
             marginBottom: 2
           }}
         >

@@ -110,89 +110,144 @@ def calculate_terminal_priority(shipment, wait_seconds):
     }
     return total_score, breakdown
 
-def refresh_terminal_heap(db: Session):
+import threading
+HEAP_LOCK = threading.RLock()
+MAX_BATCH_SLOTS = 3
+
+def _prune_and_dedupe_heap(db: Session):
+    """Idempotent guard: removes duplicate ship_ids and non-Queued entries."""
     global TERMINAL_HEAP_QUEUE
-    if not TERMINAL_HEAP_QUEUE:
-        return
-    now = datetime.utcnow()
-    refreshed = []
+    seen_ids = set()
+    cleaned = []
     for neg_score, counter, s_id in TERMINAL_HEAP_QUEUE:
+        if s_id in seen_ids:
+            continue
         ship = db.query(Shipment).filter(Shipment.id == s_id).first()
         if not ship or ship.status != "Queued":
             QUEUED_TIMESTAMPS.pop(s_id, None)
             CUTOFF_TIMESTAMPS.pop(s_id, None)
             CUTOFF_SKIPPED.discard(s_id)
             continue
-        q_time = QUEUED_TIMESTAMPS.get(s_id, now)
-        QUEUED_TIMESTAMPS[s_id] = q_time
-        wait_seconds = max(0.0, (now - q_time).total_seconds())
-        new_score, _ = calculate_terminal_priority(ship, wait_seconds)
-        refreshed.append((-new_score, counter, s_id))
-    TERMINAL_HEAP_QUEUE[:] = refreshed
-    heapq.heapify(TERMINAL_HEAP_QUEUE)
+        seen_ids.add(s_id)
+        cleaned.append((neg_score, counter, s_id))
+    TERMINAL_HEAP_QUEUE[:] = cleaned
+
+def _active_berth_ships(db: Session):
+    """Returns all shipments currently occupying Berth 02 ('Loading')."""
+    return db.query(Shipment).filter(Shipment.status == "Loading").order_by(Shipment.id.asc()).all()
+
+def _sync_active_berth_id(db: Session):
+    """Reconciles ACTIVE_BERTH_SHIPMENT_ID against actual 'Loading' rows in DB."""
+    global ACTIVE_BERTH_SHIPMENT_ID
+    loading_ships = _active_berth_ships(db)
+    ACTIVE_BERTH_SHIPMENT_ID = loading_ships[0].id if loading_ships else None
+    return loading_ships
+
+def refresh_terminal_heap(db: Session):
+    """Refreshes starvation wait-aging scores individually without overwriting cargo scores."""
+    global TERMINAL_HEAP_QUEUE
+    with HEAP_LOCK:
+        if not TERMINAL_HEAP_QUEUE:
+            return
+        _prune_and_dedupe_heap(db)
+        now = datetime.utcnow()
+        valid_entries = []
+
+        for _, counter, s_id in TERMINAL_HEAP_QUEUE:
+            ship = db.query(Shipment).filter(Shipment.id == s_id).first()
+            if not ship or ship.status != "Queued":
+                continue
+            q_time = QUEUED_TIMESTAMPS.get(s_id, now)
+            QUEUED_TIMESTAMPS[s_id] = q_time
+            wait_seconds = max(0.0, (now - q_time).total_seconds())
+            indiv_score, _ = calculate_terminal_priority(ship, wait_seconds)
+            valid_entries.append((-indiv_score, counter, s_id))
+
+        TERMINAL_HEAP_QUEUE[:] = valid_entries
+        heapq.heapify(TERMINAL_HEAP_QUEUE)
 
 def try_promote_heap_root(db: Session, background_tasks: BackgroundTasks = None, mode: Optional[str] = None):
     global ACTIVE_BERTH_SHIPMENT_ID, TERMINAL_HEAP_QUEUE, QUEUED_TIMESTAMPS, CUTOFF_TIMESTAMPS, CUTOFF_SKIPPED, DISPATCH_MODE
-    active_mode = (mode or DISPATCH_MODE or "HEAP").upper()
-    refresh_terminal_heap(db)
-    if ACTIVE_BERTH_SHIPMENT_ID is None and TERMINAL_HEAP_QUEUE:
+    with HEAP_LOCK:
+        active_mode = (mode or DISPATCH_MODE or "HEAP").upper()
+        loading_ships = _sync_active_berth_id(db)
+        refresh_terminal_heap(db)
+
+        if loading_ships or not TERMINAL_HEAP_QUEUE:
+            return None
+
         now = datetime.utcnow()
         if active_mode == "FIFO":
-            # Earliest arrival / lowest shipment ID first
-            fifo_sorted = sorted(TERMINAL_HEAP_QUEUE, key=lambda item: (QUEUED_TIMESTAMPS.get(item[2], now), item[2]))
-            target_entry = fifo_sorted[0]
-            root_id = target_entry[2]
+            ordered_candidates = sorted(
+                TERMINAL_HEAP_QUEUE,
+                key=lambda item: (QUEUED_TIMESTAMPS.get(item[2], now), item[1], item[2])
+            )
         else:
-            _, _, root_id = TERMINAL_HEAP_QUEUE[0]
+            # Break priority ties deterministically by Gate-In counter
+            ordered_candidates = sorted(TERMINAL_HEAP_QUEUE, key=lambda item: (item[0], item[1]))
 
-        cutoff_exp = CUTOFF_TIMESTAMPS.get(root_id, now)
-        if now >= cutoff_exp or root_id in CUTOFF_SKIPPED:
-            if active_mode == "FIFO":
-                TERMINAL_HEAP_QUEUE.remove(target_entry)
-                heapq.heapify(TERMINAL_HEAP_QUEUE)
-            else:
-                heapq.heappop(TERMINAL_HEAP_QUEUE)
-            ACTIVE_BERTH_SHIPMENT_ID = root_id
-            QUEUED_TIMESTAMPS.pop(root_id, None)
-            CUTOFF_TIMESTAMPS.pop(root_id, None)
-            CUTOFF_SKIPPED.discard(root_id)
-            root_ship = db.query(Shipment).filter(Shipment.id == root_id).first()
-            if root_ship:
-                root_ship.status = "Loading"
-                promoted_ids = [root_id]
+        # Pick the highest-priority / earliest candidate whose cohort has an expired or skipped cut-off
+        root_id = None
+        root_ship = None
+        same_batch_entries = []
+        cohort_ids = []
 
-                # Destination-Isolated Batch Co-Loading: pull same-commander, same-destination companions
-                companion_entries = []
-                for entry in list(TERMINAL_HEAP_QUEUE):
-                    comp_id = entry[2]
-                    comp_ship = db.query(Shipment).filter(Shipment.id == comp_id).first()
-                    if (
-                        comp_ship
-                        and comp_ship.status == "Queued"
-                        and comp_ship.user_id == root_ship.user_id
-                        and comp_ship.destination_country == root_ship.destination_country
-                    ):
-                        companion_entries.append((entry, comp_ship))
+        for candidate_entry in ordered_candidates:
+            cand_id = candidate_entry[2]
+            cand_ship = db.query(Shipment).filter(Shipment.id == cand_id).first()
+            if not cand_ship or cand_ship.status != "Queued":
+                continue
 
-                for entry, comp_ship in companion_entries[:2]:
-                    comp_id = entry[2]
-                    TERMINAL_HEAP_QUEUE.remove(entry)
-                    QUEUED_TIMESTAMPS.pop(comp_id, None)
-                    CUTOFF_TIMESTAMPS.pop(comp_id, None)
-                    CUTOFF_SKIPPED.discard(comp_id)
-                    comp_ship.status = "Loading"
-                    promoted_ids.append(comp_id)
+            companions = []
+            for entry in sorted(TERMINAL_HEAP_QUEUE, key=lambda item: item[1]):
+                c_id = entry[2]
+                if c_id == cand_id:
+                    continue
+                c_ship = db.query(Shipment).filter(Shipment.id == c_id).first()
+                if (
+                    c_ship
+                    and c_ship.status == "Queued"
+                    and c_ship.user_id == cand_ship.user_id
+                    and c_ship.destination_country == cand_ship.destination_country
+                ):
+                    companions.append((entry, c_ship))
 
-                if companion_entries:
-                    heapq.heapify(TERMINAL_HEAP_QUEUE)
+            cand_cohort_ids = [cand_id] + [c_ship.id for _, c_ship in companions[:MAX_BATCH_SLOTS - 1]]
+            cand_ready = any(
+                now >= CUTOFF_TIMESTAMPS.get(cid, now) or cid in CUTOFF_SKIPPED
+                for cid in cand_cohort_ids
+            )
+            if cand_ready:
+                root_id = cand_id
+                root_ship = cand_ship
+                same_batch_entries = companions
+                cohort_ids = cand_cohort_ids
+                break
 
-                db.commit()
-                if background_tasks is not None:
-                    for p_id in promoted_ids:
-                        background_tasks.add_task(manager.broadcast, {"event": "BERTH_GRANTED", "ship_id": f"TRK-{p_id}"})
-                    background_tasks.add_task(manager.broadcast, {"event": "QUEUE_UPDATED"})
-            return root_id
-    return None
+        if not root_ship or not cohort_ids:
+            return None
+
+        # Promote entire cohort atomically (capped at 3 slots)
+        cohort_set = set(cohort_ids)
+        TERMINAL_HEAP_QUEUE[:] = [item for item in TERMINAL_HEAP_QUEUE if item[2] not in cohort_set]
+        heapq.heapify(TERMINAL_HEAP_QUEUE)
+
+        ACTIVE_BERTH_SHIPMENT_ID = root_id
+        for cid in cohort_ids:
+            QUEUED_TIMESTAMPS.pop(cid, None)
+            CUTOFF_TIMESTAMPS.pop(cid, None)
+            CUTOFF_SKIPPED.discard(cid)
+
+        root_ship.status = "Loading"
+        for _, c_ship in same_batch_entries[:MAX_BATCH_SLOTS - 1]:
+            c_ship.status = "Loading"
+
+        db.commit()
+        if background_tasks is not None:
+            for p_id in cohort_ids:
+                background_tasks.add_task(manager.broadcast, {"event": "BERTH_GRANTED", "ship_id": f"TRK-{p_id}"})
+            background_tasks.add_task(manager.broadcast, {"event": "QUEUE_UPDATED"})
+        return root_id
 
 # ==========================================
 # 🔥 GLOBAL MULTIPLAYER WEBSOCKET ENGINE
@@ -341,14 +396,19 @@ async def startup_event():
         CUTOFF_SKIPPED.clear()
         queued_ships = db.query(Shipment).filter(Shipment.status == "Queued").order_by(Shipment.id.asc()).all()
         now = datetime.utcnow()
-        for s in queued_ships:
-            QUEUED_TIMESTAMPS[s.id] = now
-            c_mins = 2 if "Perishable" in (s.category or "") else 5
-            CUTOFF_TIMESTAMPS[s.id] = now + timedelta(minutes=c_mins)
-            score, _ = calculate_terminal_priority(s, 0.0)
-            HEAP_COUNTER += 1
-            heapq.heappush(TERMINAL_HEAP_QUEUE, (-score, HEAP_COUNTER, s.id))
-        try_promote_heap_root(db)
+        with HEAP_LOCK:
+            for s in queued_ships:
+                if any(item[2] == s.id for item in TERMINAL_HEAP_QUEUE):
+                    continue
+                origin_ts = s.departure_time.replace(tzinfo=None) if getattr(s, "departure_time", None) else now
+                QUEUED_TIMESTAMPS[s.id] = min(origin_ts, now)
+                c_mins = 2 if "Perishable" in (s.category or "") else 5
+                CUTOFF_TIMESTAMPS[s.id] = QUEUED_TIMESTAMPS[s.id] + timedelta(minutes=c_mins)
+                wait_sec = max(0.0, (now - QUEUED_TIMESTAMPS[s.id]).total_seconds())
+                score, _ = calculate_terminal_priority(s, wait_sec)
+                HEAP_COUNTER += 1
+                heapq.heappush(TERMINAL_HEAP_QUEUE, (-score, HEAP_COUNTER, s.id))
+            try_promote_heap_root(db)
         print(f"⚓ TOS Heap Rehydrated: Active Berth={ACTIVE_BERTH_SHIPMENT_ID}, Queued={len(TERMINAL_HEAP_QUEUE)}")
     except Exception as e:
         print(f"⚠️ TOS Heap Rehydration warning: {e}")
@@ -381,12 +441,10 @@ class AccountDelete(BaseModel):
 class AdminUserCreate(BaseModel):
     username: str
     password: str
-    money: float = 200000.0
-    reputation: int = 50
+    role: str = "user"
 
 class AdminUserUpdate(BaseModel):
-    money: float
-    reputation: int
+    role: str
 
 class ShipmentCreate(BaseModel):
     cargo_name: str
@@ -587,44 +645,50 @@ def get_all_active_exports(db: Session = Depends(get_db)):
 
 @app.post("/api/ticketing/{ship_id}/gate_in")
 def terminal_gate_in(ship_id: int, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
-    global ACTIVE_BERTH_SHIPMENT_ID, HEAP_COUNTER, QUEUED_TIMESTAMPS, CUTOFF_TIMESTAMPS, CUTOFF_SKIPPED
-    ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
-    if not ship:
-        raise HTTPException(status_code=404, detail="Shipment not found")
+    global HEAP_COUNTER, QUEUED_TIMESTAMPS, CUTOFF_TIMESTAMPS, CUTOFF_SKIPPED
+    with HEAP_LOCK:
+        ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
+        if not ship:
+            raise HTTPException(status_code=404, detail="Shipment not found")
 
-    cutoff_minutes = 2 if "Perishable" in (ship.category or "") else 5
+        cutoff_minutes = 2 if "Perishable" in (ship.category or "") else 5
 
-    if ship.status in ["Queued", "Loading", "Arrived", "Failed"]:
-        rem = max(0, int((CUTOFF_TIMESTAMPS.get(ship_id, datetime.utcnow()) - datetime.utcnow()).total_seconds()))
-        return {"status": ship.status, "cutoff_seconds": rem}
+        if ship.status in ["Queued", "Loading", "Arrived", "Failed"]:
+            rem = max(0, int((CUTOFF_TIMESTAMPS.get(ship_id, datetime.utcnow()) - datetime.utcnow()).total_seconds()))
+            return {"status": ship.status, "cutoff_seconds": rem}
 
-    ship.status = "Queued"
-    db.commit()
+        ship.status = "Queued"
+        db.commit()
 
-    refresh_terminal_heap(db)
-    prev_root_id = TERMINAL_HEAP_QUEUE[0][2] if TERMINAL_HEAP_QUEUE else None
+        refresh_terminal_heap(db)
+        prev_root_id = TERMINAL_HEAP_QUEUE[0][2] if TERMINAL_HEAP_QUEUE else None
 
-    now = datetime.utcnow()
-    QUEUED_TIMESTAMPS[ship_id] = now
-    CUTOFF_TIMESTAMPS[ship_id] = now + timedelta(minutes=cutoff_minutes)
-    CUTOFF_SKIPPED.discard(ship_id)
+        # Idempotent guard: never push duplicate ship_id into TERMINAL_HEAP_QUEUE
+        if not any(item[2] == ship_id for item in TERMINAL_HEAP_QUEUE):
+            now = datetime.utcnow()
+            QUEUED_TIMESTAMPS[ship_id] = now
+            CUTOFF_TIMESTAMPS[ship_id] = now + timedelta(minutes=cutoff_minutes)
+            CUTOFF_SKIPPED.discard(ship_id)
 
-    score, _ = calculate_terminal_priority(ship, 0.0)
-    HEAP_COUNTER += 1
-    heapq.heappush(TERMINAL_HEAP_QUEUE, (-score, HEAP_COUNTER, ship_id))
+            score, _ = calculate_terminal_priority(ship, 0.0)
+            HEAP_COUNTER += 1
+            heapq.heappush(TERMINAL_HEAP_QUEUE, (-score, HEAP_COUNTER, ship_id))
+            refresh_terminal_heap(db)
 
-    new_root_id = TERMINAL_HEAP_QUEUE[0][2] if TERMINAL_HEAP_QUEUE else None
-    if prev_root_id is not None and new_root_id != prev_root_id:
-        background_tasks.add_task(manager.broadcast, {
-            "event": "HEAP_REORDERED",
-            "promoted_ship_id": f"TRK-{new_root_id}",
-            "promoted_cargo": ship.cargo_name,
-            "promoted_score": round(score, 1),
-            "displaced_ship_id": f"TRK-{prev_root_id}"
-        })
+        new_root_id = TERMINAL_HEAP_QUEUE[0][2] if TERMINAL_HEAP_QUEUE else None
+        if prev_root_id is not None and new_root_id != prev_root_id:
+            root_score = round(-TERMINAL_HEAP_QUEUE[0][0], 1)
+            new_root_ship = db.query(Shipment).filter(Shipment.id == new_root_id).first()
+            background_tasks.add_task(manager.broadcast, {
+                "event": "HEAP_REORDERED",
+                "promoted_ship_id": f"TRK-{new_root_id}",
+                "promoted_cargo": new_root_ship.cargo_name if new_root_ship else ship.cargo_name,
+                "promoted_score": root_score,
+                "displaced_ship_id": f"TRK-{prev_root_id}"
+            })
 
-    background_tasks.add_task(manager.broadcast, {"event": "QUEUE_UPDATED"})
-    return {"status": ship.status, "cutoff_seconds": cutoff_minutes * 60}
+        background_tasks.add_task(manager.broadcast, {"event": "QUEUE_UPDATED"})
+        return {"status": ship.status, "cutoff_seconds": cutoff_minutes * 60}
 
 @app.post("/api/ticketing/{ship_id}/skip_cutoff")
 def skip_terminal_cutoff(
@@ -634,254 +698,325 @@ def skip_terminal_cutoff(
     db: Session = Depends(get_db)
 ):
     global ACTIVE_BERTH_SHIPMENT_ID, TERMINAL_HEAP_QUEUE, CUTOFF_TIMESTAMPS, CUTOFF_SKIPPED, QUEUED_TIMESTAMPS, DISPATCH_MODE
-    if dispatch_mode and dispatch_mode.upper() in ("HEAP", "FIFO"):
-        DISPATCH_MODE = dispatch_mode.upper()
+    with HEAP_LOCK:
+        if dispatch_mode and dispatch_mode.upper() in ("HEAP", "FIFO"):
+            DISPATCH_MODE = dispatch_mode.upper()
 
-    ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
-    if not ship:
-        raise HTTPException(status_code=404, detail="Shipment not found")
+        ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
+        if not ship:
+            raise HTTPException(status_code=404, detail="Shipment not found")
 
-    CUTOFF_SKIPPED.add(ship_id)
-    CUTOFF_TIMESTAMPS[ship_id] = datetime.utcnow()
+        now = datetime.utcnow()
+        CUTOFF_SKIPPED.add(ship_id)
+        CUTOFF_TIMESTAMPS[ship_id] = now
 
-    promoted_id = None
+        # Mark same-commander, same-destination cohort companions (up to MAX_BATCH_SLOTS) ready
+        cohort_companions = []
+        for entry in sorted(TERMINAL_HEAP_QUEUE, key=lambda item: item[1]):
+            cid = entry[2]
+            if cid == ship_id:
+                continue
+            c_ship = db.query(Shipment).filter(Shipment.id == cid).first()
+            if (
+                c_ship
+                and c_ship.status == "Queued"
+                and c_ship.user_id == ship.user_id
+                and c_ship.destination_country == ship.destination_country
+            ):
+                cohort_companions.append(cid)
+        for cid in cohort_companions[:MAX_BATCH_SLOTS - 1]:
+            CUTOFF_SKIPPED.add(cid)
+            CUTOFF_TIMESTAMPS[cid] = now
 
-    # Destination-Isolated Berth Check: if Berth 02 is occupied by the SAME commander & destination,
-    # co-load into the active berth manifest; if occupied by a DIFFERENT destination, keep isolated in heap.
-    if ACTIVE_BERTH_SHIPMENT_ID is not None:
-        active_berth_ship = db.query(Shipment).filter(Shipment.id == ACTIVE_BERTH_SHIPMENT_ID).first()
-        if (
-            active_berth_ship
-            and active_berth_ship.status == "Loading"
-            and active_berth_ship.user_id == ship.user_id
-            and active_berth_ship.destination_country == ship.destination_country
-        ):
-            target_idx = next((i for i, item in enumerate(TERMINAL_HEAP_QUEUE) if item[2] == ship_id), None)
-            if target_idx is not None:
-                TERMINAL_HEAP_QUEUE.pop(target_idx)
+        promoted_id = None
+        loading_ships = _sync_active_berth_id(db)
+
+        # Co-load into active Berth 02 ONLY if same commander + destination AND current berth load < 3 slots
+        if loading_ships:
+            lead_berth_ship = loading_ships[0]
+            free_slots = MAX_BATCH_SLOTS - len(loading_ships)
+            if (
+                lead_berth_ship.user_id == ship.user_id
+                and lead_berth_ship.destination_country == ship.destination_country
+                and free_slots > 0
+                and ship.status == "Queued"
+            ):
+                coload_ids = [ship_id] + cohort_companions[:max(0, free_slots - 1)]
+                coload_set = set(coload_ids)
+                TERMINAL_HEAP_QUEUE[:] = [item for item in TERMINAL_HEAP_QUEUE if item[2] not in coload_set]
                 heapq.heapify(TERMINAL_HEAP_QUEUE)
-            QUEUED_TIMESTAMPS.pop(ship_id, None)
-            CUTOFF_TIMESTAMPS.pop(ship_id, None)
-            CUTOFF_SKIPPED.discard(ship_id)
-            ship.status = "Loading"
-            db.commit()
-            promoted_id = ship_id
-            background_tasks.add_task(manager.broadcast, {"event": "BERTH_GRANTED", "ship_id": f"TRK-{ship_id}"})
+                for cid in coload_ids:
+                    QUEUED_TIMESTAMPS.pop(cid, None)
+                    CUTOFF_TIMESTAMPS.pop(cid, None)
+                    CUTOFF_SKIPPED.discard(cid)
+                    c_obj = ship if cid == ship_id else db.query(Shipment).filter(Shipment.id == cid).first()
+                    if c_obj and c_obj.status == "Queued":
+                        c_obj.status = "Loading"
+                        background_tasks.add_task(manager.broadcast, {"event": "BERTH_GRANTED", "ship_id": f"TRK-{cid}"})
+                db.commit()
+                promoted_id = ship_id
+        else:
+            # Delegate strictly to authoritative Heap / FIFO root selection (never jump ahead of #1 ROOT)
+            promoted_id = try_promote_heap_root(db, background_tasks, mode=DISPATCH_MODE)
 
-    # If the berth is completely empty, clicking "Skip Cut-off" promotes the shipment and its same-destination companions
-    if ACTIVE_BERTH_SHIPMENT_ID is None:
-        target_idx = next((i for i, item in enumerate(TERMINAL_HEAP_QUEUE) if item[2] == ship_id), None)
-        if target_idx is not None:
-            TERMINAL_HEAP_QUEUE.pop(target_idx)
-            ACTIVE_BERTH_SHIPMENT_ID = ship_id
-            QUEUED_TIMESTAMPS.pop(ship_id, None)
-            CUTOFF_TIMESTAMPS.pop(ship_id, None)
-            CUTOFF_SKIPPED.discard(ship_id)
-            ship.status = "Loading"
-            promoted_batch_ids = [ship_id]
-
-            companion_entries = []
-            for entry in list(TERMINAL_HEAP_QUEUE):
-                comp_id = entry[2]
-                comp_ship = db.query(Shipment).filter(Shipment.id == comp_id).first()
-                if (
-                    comp_ship
-                    and comp_ship.status == "Queued"
-                    and comp_ship.user_id == ship.user_id
-                    and comp_ship.destination_country == ship.destination_country
-                ):
-                    companion_entries.append((entry, comp_ship))
-
-            for entry, comp_ship in companion_entries[:2]:
-                comp_id = entry[2]
-                TERMINAL_HEAP_QUEUE.remove(entry)
-                QUEUED_TIMESTAMPS.pop(comp_id, None)
-                CUTOFF_TIMESTAMPS.pop(comp_id, None)
-                CUTOFF_SKIPPED.discard(comp_id)
-                comp_ship.status = "Loading"
-                promoted_batch_ids.append(comp_id)
-
-            heapq.heapify(TERMINAL_HEAP_QUEUE)
-            db.commit()
-            promoted_id = ship_id
-            for p_id in promoted_batch_ids:
-                background_tasks.add_task(manager.broadcast, {"event": "BERTH_GRANTED", "ship_id": f"TRK-{p_id}"})
-    
-    # Fallback: Let standard Min-Heap sorting attempt promotion if berth is occupied
-    if promoted_id is None:
-        promoted_id = try_promote_heap_root(db, background_tasks, mode=DISPATCH_MODE)
-
-    if promoted_id:
-        score, _ = calculate_terminal_priority(ship, 0.0)
-        background_tasks.add_task(manager.broadcast, {
-            "event": "HEAP_REORDERED",
-            "promoted_ship_id": f"TRK-{promoted_id}",
-            "promoted_cargo": ship.cargo_name,
-            "promoted_score": round(score, 1),
-            "displaced_ship_id": f"TRK-{ship_id}" if promoted_id != ship_id else "QUEUE"
-        })
-
-    background_tasks.add_task(manager.broadcast, {"event": "QUEUE_UPDATED"})
-    db.refresh(ship)
-    return {
-        "status": ship.status,
-        "dispatch_mode": DISPATCH_MODE,
-        "promoted_ship_id": f"TRK-{promoted_id}" if promoted_id else None
-    }
+        background_tasks.add_task(manager.broadcast, {"event": "QUEUE_UPDATED"})
+        db.refresh(ship)
+        return {
+            "status": ship.status,
+            "dispatch_mode": DISPATCH_MODE,
+            "promoted_ship_id": f"TRK-{promoted_id}" if promoted_id else None
+        }
 
 @app.post("/api/ticketing/{ship_id}/release_berth")
 def release_terminal_berth(
     ship_id: int,
     background_tasks: BackgroundTasks,
     dispatch_mode: Optional[str] = None,
+    release_batch: bool = True,
     db: Session = Depends(get_db)
 ):
     global ACTIVE_BERTH_SHIPMENT_ID, DISPATCH_MODE, TERMINAL_HEAP_QUEUE
-    global QUEUED_TIMESTAMPS, CUTOFF_TIMESTAMPS, CUTOFF_SKIPPED
-    
-    if dispatch_mode and dispatch_mode.upper() in ("HEAP", "FIFO"):
-        DISPATCH_MODE = dispatch_mode.upper()
+    with HEAP_LOCK:
+        if dispatch_mode and dispatch_mode.upper() in ("HEAP", "FIFO"):
+            DISPATCH_MODE = dispatch_mode.upper()
 
-    # 🔥 TASK B: Advance shipment to "Outbound" so it leaves the terminal queue entirely
-    ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
-    if ship and ship.status in ["Queued", "Loading"]:
-        ship.status = "Outbound"
-        db.commit()
+        ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
+        released_ids = []
 
-    if ACTIVE_BERTH_SHIPMENT_ID == ship_id:
-        ACTIVE_BERTH_SHIPMENT_ID = None
+        if ship:
+            if release_batch and ship.status == "Loading":
+                # Atomic batch berth release: sail all 'Loading' members of this vessel manifest together
+                berth_cohort = (
+                    db.query(Shipment)
+                    .filter(
+                        Shipment.status == "Loading",
+                        Shipment.user_id == ship.user_id,
+                        Shipment.destination_country == ship.destination_country
+                    )
+                    .all()
+                )
+                for member in berth_cohort:
+                    member.status = "Outbound"
+                    released_ids.append(member.id)
+            elif ship.status in ["Queued", "Loading"]:
+                ship.status = "Outbound"
+                released_ids.append(ship.id)
+            db.commit()
 
-    # 🔥 TASK B: Deep clean the priority heap to prevent ghosting on batch multi-lifts
-    TERMINAL_HEAP_QUEUE = [item for item in TERMINAL_HEAP_QUEUE if item[2] != ship_id]
-    heapq.heapify(TERMINAL_HEAP_QUEUE)
-    QUEUED_TIMESTAMPS.pop(ship_id, None)
-    CUTOFF_TIMESTAMPS.pop(ship_id, None)
-    CUTOFF_SKIPPED.discard(ship_id)
+        released_set = set(released_ids) | {ship_id}
+        TERMINAL_HEAP_QUEUE[:] = [item for item in TERMINAL_HEAP_QUEUE if item[2] not in released_set]
+        heapq.heapify(TERMINAL_HEAP_QUEUE)
+        for rid in released_set:
+            QUEUED_TIMESTAMPS.pop(rid, None)
+            CUTOFF_TIMESTAMPS.pop(rid, None)
+            CUTOFF_SKIPPED.discard(rid)
 
-    try_promote_heap_root(db, background_tasks, mode=DISPATCH_MODE)
-    background_tasks.add_task(manager.broadcast, {"event": "QUEUE_UPDATED"})
-    return {"status": "Berth Released", "dispatch_mode": DISPATCH_MODE}
+        # Only promote next destination vessel when Berth 02 has zero 'Loading' shipments left
+        remaining_loading = _sync_active_berth_id(db)
+        if not remaining_loading:
+            ACTIVE_BERTH_SHIPMENT_ID = None
+            try_promote_heap_root(db, background_tasks, mode=DISPATCH_MODE)
+
+        background_tasks.add_task(manager.broadcast, {"event": "QUEUE_UPDATED"})
+        return {
+            "status": "Berth Released",
+            "released_ship_ids": [f"TRK-{rid}" for rid in released_ids],
+            "dispatch_mode": DISPATCH_MODE
+        }
 
 @app.post("/api/ticketing/{ship_id}/yield_berth")
 def yield_terminal_berth(ship_id: int, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
-    global ACTIVE_BERTH_SHIPMENT_ID, TERMINAL_HEAP_QUEUE, HEAP_COUNTER, QUEUED_TIMESTAMPS, CUTOFF_TIMESTAMPS, CUTOFF_SKIPPED
-    ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
-    if not ship:
-        raise HTTPException(status_code=404, detail="Shipment not found")
+    global ACTIVE_BERTH_SHIPMENT_ID, TERMINAL_HEAP_QUEUE, HEAP_COUNTER
+    with HEAP_LOCK:
+        ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
+        if not ship:
+            raise HTTPException(status_code=404, detail="Shipment not found")
 
-    if ACTIVE_BERTH_SHIPMENT_ID == ship_id:
+        # Return entire active berth batch back to Queued so Berth 02 never splits a vessel destination
+        berth_cohort = (
+            db.query(Shipment)
+            .filter(
+                Shipment.status == "Loading",
+                Shipment.user_id == ship.user_id,
+                Shipment.destination_country == ship.destination_country
+            )
+            .all()
+        )
+        if not berth_cohort:
+            berth_cohort = [ship]
+
+        now = datetime.utcnow()
+        for member in berth_cohort:
+            cutoff_minutes = 2 if "Perishable" in (member.category or "") else 5
+            member.status = "Queued"
+            QUEUED_TIMESTAMPS[member.id] = now
+            CUTOFF_TIMESTAMPS[member.id] = now + timedelta(minutes=cutoff_minutes)
+            CUTOFF_SKIPPED.discard(member.id)
+            if not any(item[2] == member.id for item in TERMINAL_HEAP_QUEUE):
+                score, _ = calculate_terminal_priority(member, 0.0)
+                HEAP_COUNTER += 1
+                heapq.heappush(TERMINAL_HEAP_QUEUE, (-score, HEAP_COUNTER, member.id))
+
+        db.commit()
         ACTIVE_BERTH_SHIPMENT_ID = None
+        refresh_terminal_heap(db)
+        try_promote_heap_root(db, background_tasks)
 
-    # Promote next ready consignment if one is waiting
-    try_promote_heap_root(db, background_tasks)
+        background_tasks.add_task(manager.broadcast, {"event": "QUEUE_UPDATED"})
+        return {
+            "status": "Queued",
+            "active_berth": f"TRK-{ACTIVE_BERTH_SHIPMENT_ID}" if ACTIVE_BERTH_SHIPMENT_ID else None
+        }
 
-    now = datetime.utcnow()
-    cutoff_minutes = 2 if "Perishable" in (ship.category or "") else 5
-    ship.status = "Queued"
-    QUEUED_TIMESTAMPS[ship.id] = now
-    CUTOFF_TIMESTAMPS[ship.id] = now + timedelta(minutes=cutoff_minutes)
-    CUTOFF_SKIPPED.discard(ship.id)
-
-    score, _ = calculate_terminal_priority(ship, 0.0)
-    HEAP_COUNTER += 1
-    heapq.heappush(TERMINAL_HEAP_QUEUE, (-score, HEAP_COUNTER, ship.id))
-    db.commit()
-
-    background_tasks.add_task(manager.broadcast, {"event": "QUEUE_UPDATED"})
-    return {"status": "Queued", "active_berth": f"TRK-{ACTIVE_BERTH_SHIPMENT_ID}" if ACTIVE_BERTH_SHIPMENT_ID else None}
-
-@app.get("/api/ticketing/terminal_queue")
-def get_terminal_queue(
+@app.post("/api/ticketing/terminal_queue/tick")
+def tick_terminal_queue(
     background_tasks: BackgroundTasks,
     dispatch_mode: Optional[str] = None,
     db: Session = Depends(get_db)
 ):
+    """Explicit write endpoint for cut-off expiry promotion & aging refresh."""
     global DISPATCH_MODE
-    if dispatch_mode and dispatch_mode.upper() in ("HEAP", "FIFO"):
-        DISPATCH_MODE = dispatch_mode.upper()
+    with HEAP_LOCK:
+        if dispatch_mode and dispatch_mode.upper() in ("HEAP", "FIFO"):
+            DISPATCH_MODE = dispatch_mode.upper()
+        promoted_id = try_promote_heap_root(db, background_tasks, mode=DISPATCH_MODE)
+        return {
+            "dispatch_mode": DISPATCH_MODE,
+            "promoted_ship_id": f"TRK-{promoted_id}" if promoted_id else None
+        }
 
-    try_promote_heap_root(db, background_tasks, mode=DISPATCH_MODE)
+@app.get("/api/ticketing/terminal_queue")
+def get_terminal_queue(
+    dispatch_mode: Optional[str] = None,
+    db: Session = Depends(get_db)
+):
+    """Pure read-only snapshot of Berth 02 and the Binary Min-Heap Queue (no DB commits or broadcasts)."""
+    with HEAP_LOCK:
+        view_mode = (dispatch_mode or DISPATCH_MODE or "HEAP").upper()
+        loading_ships = _active_berth_ships(db)
 
-    active_berth_meta = None
-    if ACTIVE_BERTH_SHIPMENT_ID is not None:
-        berth_ship = db.query(Shipment).filter(Shipment.id == ACTIVE_BERTH_SHIPMENT_ID).first()
-        if berth_ship and berth_ship.status == "Loading":
-            berth_user = db.query(User).filter(User.id == berth_ship.user_id).first()
+        active_berth_meta = None
+        if loading_ships:
+            lead = loading_ships[0]
+            berth_user = db.query(User).filter(User.id == lead.user_id).first()
             active_berth_meta = {
-                "ship_id": f"TRK-{berth_ship.id}",
-                "raw_id": berth_ship.id,
-                "cargo_name": berth_ship.cargo_name,
-                "category": berth_ship.category,
+                "ship_id": f"TRK-{lead.id}",
+                "raw_id": lead.id,
+                "ship_ids": [f"TRK-{s.id}" for s in loading_ships],
+                "batch_count": len(loading_ships),
+                "cargo_name": lead.cargo_name,
+                "category": lead.category,
                 "commander": berth_user.username if berth_user else "Unknown",
-                "weight_kg": getattr(berth_ship, "weight_kg", 2500) or 2500,
-                "destination": berth_ship.destination_country
+                "weight_kg": sum((getattr(s, "weight_kg", 2500) or 2500) for s in loading_ships),
+                "destination": lead.destination_country
             }
 
-    now = datetime.utcnow()
-    heap_array = []
-    for idx, (neg_score, count, s_id) in enumerate(TERMINAL_HEAP_QUEUE):
-        s_obj = db.query(Shipment).filter(Shipment.id == s_id).first()
-        if not s_obj:
-            continue
-        u_obj = db.query(User).filter(User.id == s_obj.user_id).first()
-        q_time = QUEUED_TIMESTAMPS.get(s_id, now)
-        wait_seconds = max(0.0, (now - q_time).total_seconds())
-        c_exp = CUTOFF_TIMESTAMPS.get(s_id, now)
-        cutoff_remaining_sec = 0 if s_id in CUTOFF_SKIPPED else max(0, int((c_exp - now).total_seconds()))
-        live_score, breakdown = calculate_terminal_priority(s_obj, wait_seconds)
-        berth_dest = active_berth_meta["destination"] if active_berth_meta else None
-        is_berth_compatible = (berth_dest is None) or (s_obj.destination_country == berth_dest)
-        heap_array.append({
-            "heap_index": idx,
-            "rank": 0,
-            "ship_id": f"TRK-{s_id}",
-            "raw_id": s_id,
-            "cargo_name": s_obj.cargo_name,
-            "category": s_obj.category,
-            "destination": s_obj.destination_country,
-            "berth_compatible": is_berth_compatible,
-            "commander": u_obj.username if u_obj else "Unknown",
-            "weight_kg": getattr(s_obj, "weight_kg", 2500) or 2500,
-            "wait_seconds": round(wait_seconds, 1),
-            "cutoff_remaining_sec": cutoff_remaining_sec,
-            "score": live_score,
-            "breakdown": breakdown,
-            "_counter": count
-        })
+        now = datetime.utcnow()
+        raw_items = []
+        grouped_by_batch = {}
 
-    if DISPATCH_MODE == "FIFO":
-        ranked_sorted = sorted(heap_array, key=lambda x: (-x["wait_seconds"], x["raw_id"]))
-    else:
-        ranked_sorted = sorted(heap_array, key=lambda x: (-x["score"], x["_counter"]))
+        for idx, (neg_score, count, s_id) in enumerate(TERMINAL_HEAP_QUEUE):
+            s_obj = db.query(Shipment).filter(Shipment.id == s_id).first()
+            if not s_obj or s_obj.status != "Queued":
+                continue
+            u_obj = db.query(User).filter(User.id == s_obj.user_id).first()
+            q_time = QUEUED_TIMESTAMPS.get(s_id, now)
+            wait_seconds = max(0.0, (now - q_time).total_seconds())
+            c_exp = CUTOFF_TIMESTAMPS.get(s_id, now)
+            cutoff_remaining_sec = 0 if s_id in CUTOFF_SKIPPED else max(0, int((c_exp - now).total_seconds()))
+            indiv_score, breakdown = calculate_terminal_priority(s_obj, wait_seconds)
 
-    rank_lookup = {}
-    ranked_queue = []
-    for r_idx, item in enumerate(ranked_sorted):
-        rank_num = r_idx + 1
-        rank_lookup[item["raw_id"]] = rank_num
-        clean_item = {k: v for k, v in item.items() if k != "_counter"}
-        clean_item["rank"] = rank_num
-        ranked_queue.append(clean_item)
+            b_key = (s_obj.user_id, s_obj.destination_country)
+            grouped_by_batch.setdefault(b_key, []).append((count, s_id, indiv_score))
+            raw_items.append((idx, count, s_id, s_obj, u_obj, wait_seconds, cutoff_remaining_sec, indiv_score, breakdown, b_key))
 
-    clean_heap_array = []
-    for item in heap_array:
-        clean_node = {k: v for k, v in item.items() if k != "_counter"}
-        clean_node["rank"] = rank_lookup.get(item["raw_id"], 1)
-        clean_heap_array.append(clean_node)
+        # Compute 3-slot-bounded vessel cohort sizes without overwriting individual cargo priority scores
+        cohort_size = {}
+        for b_key, members in grouped_by_batch.items():
+            members.sort(key=lambda m: m[0])
+            for chunk_start in range(0, len(members), MAX_BATCH_SLOTS):
+                chunk = members[chunk_start:chunk_start + MAX_BATCH_SLOTS]
+                for _, cid, _ in chunk:
+                    cohort_size[cid] = len(chunk)
 
-    return {
-        "dispatch_mode": DISPATCH_MODE,
-        "active_berth": active_berth_meta,
-        "heap_array": clean_heap_array,
-        "ranked_queue": ranked_queue,
-        "queue": ranked_queue
-    }
+        heap_array = []
+        berth_lead_user_id = loading_ships[0].user_id if loading_ships else None
+        for idx, count, s_id, s_obj, u_obj, wait_seconds, cutoff_remaining_sec, indiv_score, breakdown, b_key in raw_items:
+            berth_dest = active_berth_meta["destination"] if active_berth_meta else None
+            berth_slots_used = active_berth_meta["batch_count"] if active_berth_meta else 0
+            is_berth_compatible = (berth_dest is None) or (
+                s_obj.user_id == berth_lead_user_id
+                and s_obj.destination_country == berth_dest
+                and berth_slots_used < MAX_BATCH_SLOTS
+            )
+            heap_array.append({
+                "heap_index": idx,
+                "rank": 0,
+                "ship_id": f"TRK-{s_id}",
+                "raw_id": s_id,
+                "cargo_name": s_obj.cargo_name,
+                "category": s_obj.category,
+                "destination": s_obj.destination_country,
+                "berth_compatible": is_berth_compatible,
+                "batch_size": cohort_size.get(s_id, 1),
+                "commander": u_obj.username if u_obj else "Unknown",
+                "weight_kg": getattr(s_obj, "weight_kg", 2500) or 2500,
+                "wait_seconds": round(wait_seconds, 1),
+                "cutoff_remaining_sec": cutoff_remaining_sec,
+                "score": indiv_score,
+                "individual_score": indiv_score,
+                "breakdown": breakdown,
+                "_counter": count,
+                "_queued_ts": QUEUED_TIMESTAMPS.get(s_id, now)
+            })
+
+        if view_mode == "FIFO":
+            ranked_sorted = sorted(heap_array, key=lambda x: (x["_queued_ts"], x["_counter"], x["raw_id"]))
+        else:
+            ranked_sorted = sorted(heap_array, key=lambda x: (-x["score"], x["_counter"]))
+
+        rank_lookup = {}
+        ranked_queue = []
+        for r_idx, item in enumerate(ranked_sorted):
+            rank_num = r_idx + 1
+            rank_lookup[item["raw_id"]] = rank_num
+            clean_item = {k: v for k, v in item.items() if k not in ("_counter", "_queued_ts")}
+            clean_item["rank"] = rank_num
+            ranked_queue.append(clean_item)
+
+        clean_heap_array = []
+        for item in heap_array:
+            clean_node = {k: v for k, v in item.items() if k not in ("_counter", "_queued_ts")}
+            clean_node["rank"] = rank_lookup.get(item["raw_id"], 1)
+            clean_heap_array.append(clean_node)
+
+        return {
+            "dispatch_mode": view_mode,
+            "active_berth": active_berth_meta,
+            "heap_array": clean_heap_array,
+            "ranked_queue": ranked_queue,
+            "queue": ranked_queue
+        }
 
 @app.post("/api/ticketing/create")
 def initiate_export(ticket: ShipmentCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.username == ticket.username).first()
     if not user:
         raise HTTPException(status_code=404, detail="Commander not found")
+
+    active_count = (
+        db.query(Shipment)
+        .filter(
+            Shipment.user_id == user.id,
+            Shipment.status.in_(["Outbound", "Queued", "Loading", "Sheltered"])
+        )
+        .count()
+    )
+    if active_count >= MAX_BATCH_SLOTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"ACTIVE FLEET CAP: Maximum {MAX_BATCH_SLOTS} active consignments allowed per commander."
+        )
     
     start_time_str = ticket.departure_time
     departure_time = datetime.fromisoformat(start_time_str.replace('Z', '+00:00')) if start_time_str else datetime.utcnow()
@@ -1188,13 +1323,6 @@ def relaunch_shipment(ship_id: int, data: dict, db: Session = Depends(get_db)):
 
 @app.post("/api/ticketing/{ship_id}/arrive")
 def resolve_arrival(ship_id: int, data: dict, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
-    global ACTIVE_BERTH_SHIPMENT_ID
-
-    if ACTIVE_BERTH_SHIPMENT_ID == ship_id:
-        ACTIVE_BERTH_SHIPMENT_ID = None
-        try_promote_heap_root(db, background_tasks)
-        background_tasks.add_task(manager.broadcast, {"event": "QUEUE_UPDATED"})
-
     ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
     user = db.query(User).filter(User.username == data.get("username")).first()
     
@@ -1477,56 +1605,63 @@ def get_system_logs(db: Session = Depends(get_db), limit: int = 50):
 @app.get("/api/admin/users")
 def get_all_users(db: Session = Depends(get_db)):
     users = db.query(User).all()
-    # Exclude hashed_password from the payload for security
-    return [
-        {
-            "id": u.id, 
-            "username": u.username, 
-            "money": u.money, 
-            "reputation": u.reputation, 
+    result = []
+    for u in users:
+        raw_role = getattr(u, "role", None)
+        if not raw_role or raw_role == "commander":
+            normalized_role = "admin" if u.username == "admin" else "user"
+        else:
+            normalized_role = raw_role.lower()
+        result.append({
+            "id": u.id,
+            "username": u.username,
+            "role": normalized_role,
             "status": "Active"
-        } for u in users
-    ]
+        })
+    return result
 
 @app.post("/api/admin/users")
-def provision_commander(data: AdminUserCreate, db: Session = Depends(get_db)):
+def provision_user(data: AdminUserCreate, db: Session = Depends(get_db)):
     if db.query(User).filter(User.username == data.username).first():
-        raise HTTPException(status_code=400, detail="Commander ID already exists")
-        
+        raise HTTPException(status_code=400, detail="Username already exists")
+
+    valid_role = data.role.lower() if data.role and data.role.lower() in ("user", "instructor", "admin") else "user"
     new_user = User(
-        username=data.username, 
+        username=data.username,
         hashed_password=get_password_hash(data.password),
-        money=data.money,
-        reputation=data.reputation
+        role=valid_role
     )
     db.add(new_user)
+    db.add(models.SystemLog(event_type="AUTH", description=f"New {valid_role} provisioned: {data.username}"))
     db.commit()
-    return {"message": "New Commander Provisioned"}
+    return {"message": "New User Provisioned"}
 
 @app.put("/api/admin/users/{user_id}")
-def update_commander(user_id: int, data: AdminUserUpdate, db: Session = Depends(get_db)):
+def update_user(user_id: int, data: AdminUserUpdate, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
-        raise HTTPException(status_code=404, detail="Commander not found")
-        
-    user.money = data.money
-    user.reputation = data.reputation
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if data.role and data.role.lower() in ("user", "instructor", "admin"):
+        user.role = data.role.lower()
+    db.add(models.SystemLog(event_type="AUTH", description=f"Role updated to {user.role} for user: {user.username}"))
     db.commit()
-    return {"message": "Commander Data Updated"}
+    return {"message": "User Role Updated"}
 
 @app.delete("/api/admin/users/{user_id}")
-def purge_commander(user_id: int, db: Session = Depends(get_db)):
+def purge_user(user_id: int, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
-        raise HTTPException(status_code=404, detail="Commander not found")
-        
-    # Cascade: Obliterate all their active and past shipments first
+        raise HTTPException(status_code=404, detail="User not found")
+
+    # Cascade: Remove all associated shipments first
     db.query(Shipment).filter(Shipment.user_id == user.id).delete()
-    
-    # Erase the user
+
+    deleted_name = user.username
     db.delete(user)
+    db.add(models.SystemLog(event_type="AUTH", description=f"User deleted: {deleted_name}"))
     db.commit()
-    return {"message": "Commander Purged"}
+    return {"message": "User Deleted"}
 
 # ==========================================
 # ⚓ INSTRUCTOR OPERATIONS & ASSESSMENT TELEMETRY
@@ -1534,18 +1669,12 @@ def purge_commander(user_id: int, db: Session = Depends(get_db)):
 
 class ScenarioCreate(BaseModel):
     name: str
+    scenario_type: Optional[str] = "vessel"
     weather: Optional[str] = "Nominal"
-    time_of_day: Optional[str] = "Night"
-    scenario_track: Optional[str] = "Comprehensive Multi-Leg Capstone Assessment"
     questions: Optional[List[dict]] = []
     time_limit_minutes: Optional[int] = 6
     minimum_hull_health: Optional[int] = 80
     max_breakwater_speed: Optional[int] = 8
-    # Backward compatibility defaults
-    fog_density: Optional[float] = 20.0
-    traffic_density: Optional[int] = 8
-    hazard_x: Optional[float] = 120.0
-    hazard_z: Optional[float] = -240.0
 
 class AssessmentRecordPayload(BaseModel):
     student: str
@@ -1617,9 +1746,8 @@ def deploy_instructor_scenario(config: ScenarioCreate, background_tasks: Backgro
         "status": "Active",
         "created_at": datetime.utcnow().isoformat(),
         "configuration": {
+            "scenario_type": config.scenario_type or "vessel",
             "weather": config.weather,
-            "time_of_day": config.time_of_day,
-            "scenario_track": config.scenario_track,
             "questions": config.questions,
             "time_limit_minutes": config.time_limit_minutes,
             "minimum_hull_health": config.minimum_hull_health,

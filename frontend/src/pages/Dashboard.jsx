@@ -10,12 +10,16 @@ import {
   Search, 
   X, 
   RotateCcw,
-  Compass
+  Compass,
+  CloudSun,
+  Gauge,
+  Wind,
+  Waves
 } from 'lucide-react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import './Dashboard.css'; 
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
+import { Area, AreaChart, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { 
   MapContainer, 
   TileLayer, 
@@ -224,6 +228,41 @@ const CARGO_CHIP_LABELS = {
   GENERAL: 'General Cargo'
 };
 
+const WEATHER_LOCATIONS = [
+  { id: 'PH_MNL', country: 'Philippines', name: 'Port of Manila', latitude: 14.5826, longitude: 120.9630 },
+  { id: 'PH_CEB', country: 'Philippines', name: 'Cebu International Port', latitude: 10.3010, longitude: 123.9100 },
+  { id: 'PH_BAT', country: 'Philippines', name: 'Batangas Terminal', latitude: 13.7560, longitude: 121.0580 },
+  { id: 'SGP_PSA', country: 'Singapore', name: 'Port of Singapore', latitude: 1.2644, longitude: 103.8220 },
+  { id: 'VNM_SGN', country: 'Vietnam', name: 'Ho Chi Minh Terminal', latitude: 10.7600, longitude: 106.7900 },
+  { id: 'THA_LCH', country: 'Thailand', name: 'Bangkok Logistics', latitude: 13.0830, longitude: 100.8830 },
+  { id: 'IDN_JKT', country: 'Indonesia', name: 'Jakarta Tanjung Priok', latitude: -6.1010, longitude: 106.8820 },
+  { id: 'BRN_MUA', country: 'Brunei', name: 'Muara Port', latitude: 5.0250, longitude: 115.0680 },
+  { id: 'MMR_RGN', country: 'Myanmar', name: 'Yangon Port', latitude: 16.7650, longitude: 96.1620 },
+  { id: 'TLS_DIL', country: 'Timor-Leste', name: 'Port of Dili', latitude: -8.5580, longitude: 125.5000 }
+];
+const WEATHER_THRESHOLDS = {
+  elevated: { windKts: 25, waveM: 3.5 },
+  critical: { windKts: 40, waveM: 6 }
+};
+
+function AnalyticsTooltip({ active, payload, label }) {
+  if (!active || !payload?.length) return null;
+
+  return (
+    <div className="analytics-chart-tooltip">
+      <p>{label}</p>
+      {payload.map((entry) => (
+        <p key={entry.dataKey} style={{ color: entry.color }}>
+          {entry.name}: {Number.isFinite(Number(entry.value))
+            ? Number(entry.value).toFixed(entry.dataKey === 'waveM' ? 1 : 0)
+            : entry.value}
+          {entry.dataKey === 'windKts' ? ' KTS' : entry.dataKey === 'waveM' ? ' M' : ''}
+        </p>
+      ))}
+    </div>
+  );
+}
+
 const Dashboard = () => {
   const navigate = useNavigate(); 
   const location = useLocation();
@@ -242,6 +281,7 @@ const Dashboard = () => {
   const [congestionZones, setCongestionZones] = useState([]); 
   const [riskTrend, setRiskTrend] = useState('CALCULATING...'); 
   const [activeMenu, setActiveMenu] = useState('live_map'); 
+  const [analyticsView, setAnalyticsView] = useState('traffic');
   const [searchTerm, setSearchTerm] = useState(''); 
   const [filterStatus, setFilterStatus] = useState('ALL'); 
   const [showLogout, setShowLogout] = useState(false); 
@@ -257,6 +297,13 @@ const Dashboard = () => {
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const filterPopoverRef = useRef(null);
   const [utcTime, setUtcTime] = useState('');
+  const [weatherForecastData, setWeatherForecastData] = useState([]);
+  const [weatherFeedStatus, setWeatherFeedStatus] = useState('LOADING');
+  const [weatherFeedError, setWeatherFeedError] = useState('');
+  const [weatherUpdatedAt, setWeatherUpdatedAt] = useState('');
+  const [weatherCurrentPressure, setWeatherCurrentPressure] = useState(null);
+  const [weatherLocationId, setWeatherLocationId] = useState('PH_MNL');
+  const selectedWeatherLocation = WEATHER_LOCATIONS.find(({ id }) => id === weatherLocationId) || WEATHER_LOCATIONS[0];
 
   // Live PHT Clock (Philippine Standard Time, 24-Hour Format)
   useEffect(() => {
@@ -314,6 +361,94 @@ const Dashboard = () => {
     return () => clearInterval(interval);
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    let activeController;
+
+    setWeatherForecastData([]);
+    setWeatherCurrentPressure(null);
+    setWeatherUpdatedAt('');
+    setWeatherFeedError('');
+    setWeatherFeedStatus('LOADING');
+
+    const fetchWeatherForecast = async () => {
+      activeController?.abort();
+      activeController = new AbortController();
+      try {
+        const coordinates = `latitude=${selectedWeatherLocation.latitude}&longitude=${selectedWeatherLocation.longitude}`;
+        const forecastUrl = `https://api.open-meteo.com/v1/forecast?${coordinates}&current=surface_pressure&hourly=wind_speed_10m,surface_pressure&wind_speed_unit=kn&timezone=auto&forecast_days=7`;
+        const marineUrl = `https://marine-api.open-meteo.com/v1/marine?${coordinates}&hourly=wave_height&timezone=auto&forecast_days=7`;
+        const [forecastResponse, marineResponse] = await Promise.all([
+          fetch(forecastUrl, { signal: activeController.signal }),
+          fetch(marineUrl, { signal: activeController.signal })
+        ]);
+        if (!forecastResponse.ok || !marineResponse.ok) {
+          throw new Error(`Forecast services returned ${forecastResponse.status}/${marineResponse.status}`);
+        }
+
+        const [forecast, marine] = await Promise.all([
+          forecastResponse.json(),
+          marineResponse.json()
+        ]);
+        if (!forecast.hourly?.time?.length || !marine.hourly?.time?.length) {
+          throw new Error('Forecast services returned incomplete hourly data');
+        }
+
+        const marineIndexByTime = new Map(marine.hourly.time.map((time, index) => [time, index]));
+        const startTime = forecast.current?.time || forecast.hourly.time[0];
+        const startIndex = forecast.hourly.time.findIndex((time) => time >= startTime);
+        if (startIndex < 0) throw new Error('No forecast hours are available for the current time');
+
+        const points = Array.from({ length: 25 }, (_, step) => {
+          const index = startIndex + step * 3;
+          const time = forecast.hourly.time[index];
+          const marineIndex = marineIndexByTime.get(time);
+          const windKts = forecast.hourly.wind_speed_10m?.[index];
+          const waveM = marineIndex === undefined ? null : marine.hourly.wave_height?.[marineIndex];
+          const pressureHpa = forecast.hourly.surface_pressure?.[index];
+          if (!time || !Number.isFinite(windKts) || !Number.isFinite(waveM) || !Number.isFinite(pressureHpa)) return null;
+
+          return {
+            hour: `+${String(step * 3).padStart(2, '0')}h`,
+            validAt: time,
+            windKts: Math.round(windKts),
+            waveM: Number(waveM.toFixed(1)),
+            pressureHpa: Math.round(pressureHpa)
+          };
+        }).filter(Boolean);
+
+        if (!points.length) throw new Error('No matching wind and wave forecast points were returned');
+        if (!active) return;
+
+        setWeatherForecastData(points);
+        setWeatherCurrentPressure(Number.isFinite(forecast.current?.surface_pressure)
+          ? Math.round(forecast.current.surface_pressure)
+          : points[0].pressureHpa);
+        setWeatherUpdatedAt(new Date().toLocaleTimeString('en-PH', {
+          timeZone: 'Asia/Manila',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false
+        }));
+        setWeatherFeedError('');
+        setWeatherFeedStatus('LIVE');
+      } catch (error) {
+        if (!active || error.name === 'AbortError') return;
+        console.error(`${selectedWeatherLocation.name} weather forecast fetch failed:`, error);
+        setWeatherFeedError(error.message);
+        setWeatherFeedStatus((current) => current === 'LIVE' || current === 'STALE' ? 'STALE' : 'ERROR');
+      }
+    };
+
+    fetchWeatherForecast();
+    const interval = setInterval(fetchWeatherForecast, 300000);
+    return () => {
+      active = false;
+      activeController?.abort();
+      clearInterval(interval);
+    };
+  }, [selectedWeatherLocation]);
+
   const handleSignOut = () => {
     localStorage.removeItem('username'); 
     setShowLogout(false);
@@ -356,34 +491,23 @@ const Dashboard = () => {
   });
 
   const activeFilterCount = (filterStatus !== 'ALL' ? 1 : 0) + (cargoFilter !== 'ALL' ? 1 : 0);
+  const weatherExtremes = weatherForecastData.reduce((extremes, point) => ({
+    peakWind: Math.max(extremes.peakWind, point.windKts),
+    peakWave: Math.max(extremes.peakWave, point.waveM)
+  }), { peakWind: 0, peakWave: 0 });
+  const weatherRiskLevel = !weatherForecastData.length ? null
+    : weatherExtremes.peakWind >= WEATHER_THRESHOLDS.critical.windKts || weatherExtremes.peakWave >= WEATHER_THRESHOLDS.critical.waveM
+      ? 'CRITICAL'
+      : weatherExtremes.peakWind >= WEATHER_THRESHOLDS.elevated.windKts || weatherExtremes.peakWave >= WEATHER_THRESHOLDS.elevated.waveM
+        ? 'ELEVATED'
+        : 'NOMINAL';
+  const pressureTrend = weatherForecastData.length > 1
+    ? weatherForecastData[0].pressureHpa - weatherForecastData[weatherForecastData.length - 1].pressureHpa
+    : null;
 
   const handleResetFilters = () => {
     setFilterStatus('ALL');
     setCargoFilter('ALL');
-  };
-
-  const CustomTooltip = ({ active, payload, label }) => {
-    if (active && payload && payload.length) {
-      return (
-        <div style={{ 
-          background: '#0f172a', 
-          border: '1px solid #334155', 
-          borderRadius: '8px', 
-          padding: '12px 16px', 
-          boxShadow: '0 10px 25px rgba(0,0,0,0.5)' 
-        }}>
-          <p style={{ margin: '0 0 8px 0', fontSize: '13px', fontWeight: 'bold', color: '#94a3b8' }}>
-            {label}
-          </p>
-          {payload.map((entry, index) => (
-            <p key={index} style={{ margin: 0, fontSize: '15px', color: entry.color, fontWeight: 'bold' }}>
-              {entry.name} : {entry.value}
-            </p>
-          ))}
-        </div>
-      );
-    }
-    return null;
   };
 
   return (
@@ -552,7 +676,7 @@ const Dashboard = () => {
             attribution='Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ' 
           />
           
-          <CustomMapControls isLightMode="{isLightMode}" setIsLightMode="{setIsLightMode}"/>
+          <CustomMapControls isLightMode={isLightMode} setIsLightMode={setIsLightMode} />
           <FlyToVessel focusedVessel={focusedVessel} />
 
           <MarkerClusterGroup chunkedLoading maxClusterRadius={40} showCoverageOnHover={false}>
@@ -838,65 +962,273 @@ const Dashboard = () => {
               <div className="workbench-tab-body">
                 <div className="panel-header" style={{ marginBottom: '12px' }}>
                   <h3>Predictive Analytics</h3>
-                  <span className="badge outbound" style={{ background: '#82a0ff', color: '#fff' }}>RF Active</span>
+                  <span className={`badge ${analyticsView === 'weather' ? `weather-risk-badge weather-risk-${weatherRiskLevel?.toLowerCase() || 'loading'}` : 'outbound'}`}>
+                    {analyticsView === 'weather' ? `${weatherRiskLevel || weatherFeedStatus} • WEATHER` : 'RF ACTIVE'}
+                  </span>
                 </div>
 
-                <div className="stats-grid" style={{ marginBottom: '16px' }}>
-                  <div className="stat-box"><span className="stat-label">Live Traffic</span><span className="stat-value">{vessels.length}</span></div>
-                  <div className="stat-box">
-                    <span className="stat-label">72h Risk Trend</span>
-                    <span className="stat-value" style={{ 
-                      color: riskTrend === 'CRITICAL' ? '#ef4444' : riskTrend === 'ELEVATED' ? '#f59e0b' : '#10b981' 
-                    }}>
-                      {riskTrend}
-                    </span>
-                  </div>
+                <div className="analytics-view-tabs" role="tablist" aria-label="Analytics view">
+                  <button
+                    type="button"
+                    id="analytics-traffic-tab"
+                    className={analyticsView === 'traffic' ? 'active' : ''}
+                    role="tab"
+                    aria-selected={analyticsView === 'traffic'}
+                    aria-controls="analytics-traffic-panel"
+                    onClick={() => setAnalyticsView('traffic')}
+                  >
+                    <Ship size={14} /> Traffic &amp; Congestion
+                  </button>
+                  <button
+                    type="button"
+                    id="analytics-weather-tab"
+                    className={analyticsView === 'weather' ? 'active' : ''}
+                    role="tab"
+                    aria-selected={analyticsView === 'weather'}
+                    aria-controls="analytics-weather-panel"
+                    onClick={() => setAnalyticsView('weather')}
+                  >
+                    <CloudSun size={15} /> Weather Monitoring
+                  </button>
                 </div>
 
-                <h4 className="section-title">Congestion Forecast (Time-Series)</h4>
-                <div style={{ width: '100%', height: '180px' }}>
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={forecastData} margin={{ top: 5, right: 10, left: -20, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#334155" vertical={false} />
-                      <XAxis dataKey="day" stroke="#94a3b8" fontSize={11} tickLine={false} />
-                      <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} axisLine={false} />
-                      <Tooltip content={<CustomTooltip />} cursor={{ stroke: 'rgba(255,255,255,0.1)', strokeWidth: 2 }} />
-                      <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '5px' }}/>
-                      <Line type="monotone" name="Actual Traffic" dataKey="historical" stroke="#3b82f6" strokeWidth={3} dot={{ r: 4, fill: '#3b82f6', strokeWidth: 0 }} />
-                      <Line type="monotone" name="AI Forecast" dataKey="predicted" stroke="#f59e0b" strokeWidth={3} strokeDasharray="5 5" dot={{ r: 4, fill: '#f59e0b', strokeWidth: 0 }} />
-                    </LineChart>
-                  </ResponsiveContainer>
-                </div>
+                {analyticsView === 'traffic' ? (
+                  <div
+                    className="analytics-view-content traffic-analytics-view"
+                    id="analytics-traffic-panel"
+                    role="tabpanel"
+                    aria-labelledby="analytics-traffic-tab"
+                  >
+                    <div className="stats-grid" style={{ marginBottom: '16px' }}>
+                      <div className="stat-box"><span className="stat-label">Live Traffic</span><span className="stat-value">{vessels.length}</span></div>
+                      <div className="stat-box">
+                        <span className="stat-label">72h Risk Trend</span>
+                        <span className="stat-value" style={{
+                          color: riskTrend === 'CRITICAL' ? '#ef4444' : riskTrend === 'ELEVATED' ? '#f59e0b' : '#10b981'
+                        }}>
+                          {riskTrend}
+                        </span>
+                      </div>
+                    </div>
 
-                <div className="threat-matrix-legend">
-                  <div className="tm-item">
-                    <div className="tm-color-bar" style={{ background: '#10b981' }}></div>
-                    <div className="tm-info">
-                      <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                        <CheckCircle2 size={14} color="#10b981" /> NOMINAL
-                      </strong>
-                      <p>Standard traffic flow. Minimal bottleneck probability.</p>
+                    <h4 className="section-title">Congestion Forecast (Time-Series)</h4>
+                    <div className="traffic-chart-wrap">
+                      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                        <LineChart data={forecastData} margin={{ top: 5, right: 10, left: -20, bottom: 0 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#334155" vertical={false} />
+                          <XAxis dataKey="day" stroke="#94a3b8" fontSize={11} tickLine={false} />
+                          <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} axisLine={false} />
+                          <Tooltip content={<AnalyticsTooltip />} cursor={{ stroke: 'rgba(255,255,255,0.1)', strokeWidth: 2 }} />
+                          <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '5px' }} />
+                          <Line type="monotone" name="Actual Traffic" dataKey="historical" stroke="#3b82f6" strokeWidth={3} dot={{ r: 4, fill: '#3b82f6', strokeWidth: 0 }} />
+                          <Line type="monotone" name="AI Forecast" dataKey="predicted" stroke="#f59e0b" strokeWidth={3} strokeDasharray="5 5" dot={{ r: 4, fill: '#f59e0b', strokeWidth: 0 }} />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+
+                    <div className="threat-matrix-legend">
+                      <div className="tm-item">
+                        <div className="tm-color-bar" style={{ background: '#10b981' }}></div>
+                        <div className="tm-info">
+                          <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            <CheckCircle2 size={14} color="#10b981" /> NOMINAL
+                          </strong>
+                          <p>Standard traffic flow. Minimal bottleneck probability.</p>
+                        </div>
+                      </div>
+                      <div className="tm-item">
+                        <div className="tm-color-bar" style={{ background: '#f59e0b' }}></div>
+                        <div className="tm-info">
+                          <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            <AlertTriangle size={14} color="#f59e0b" /> ELEVATED
+                          </strong>
+                          <p>Developing bottleneck. Route deviations recommended.</p>
+                        </div>
+                      </div>
+                      <div className="tm-item">
+                        <div className="tm-color-bar" style={{ background: '#ef4444' }}></div>
+                        <div className="tm-info">
+                          <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            <ShieldAlert size={14} color="#ef4444" /> CRITICAL
+                          </strong>
+                          <p>Severe gridlock detected. Imminent logistics delays.</p>
+                        </div>
+                      </div>
                     </div>
                   </div>
-                  <div className="tm-item">
-                    <div className="tm-color-bar" style={{ background: '#f59e0b' }}></div>
-                    <div className="tm-info">
-                      <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                        <AlertTriangle size={14} color="#f59e0b" /> ELEVATED
-                      </strong>
-                      <p>Developing bottleneck. Route deviations recommended.</p>
+                ) : (
+                  <div
+                    className="analytics-view-content analytics-weather-view"
+                    id="analytics-weather-panel"
+                    role="tabpanel"
+                    aria-labelledby="analytics-weather-tab"
+                  >
+                    <div className="weather-scope-control">
+                      <div className="weather-scope-copy">
+                        <label htmlFor="weather-location-select">FORECAST LOCATION</label>
+                        <span>Choose from 10 ports across 7 ASEAN countries and Timor-Leste.</span>
+                      </div>
+                      <select
+                        id="weather-location-select"
+                        value={weatherLocationId}
+                        onChange={(event) => setWeatherLocationId(event.target.value)}
+                      >
+                        {WEATHER_LOCATIONS.map((weatherLocation) => (
+                          <option key={weatherLocation.id} value={weatherLocation.id}>
+                            {weatherLocation.name} — {weatherLocation.country}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="weather-module-heading">
+                      <div>
+                        <span className={`weather-live-indicator feed-${weatherFeedStatus.toLowerCase()}`}>
+                          <i /> {selectedWeatherLocation.name.toUpperCase()} • {weatherFeedStatus === 'LIVE' ? 'LIVE MODEL' : weatherFeedStatus}
+                          {weatherUpdatedAt && <span className="weather-updated-at">UPDATED {weatherUpdatedAt} PHT</span>}
+                        </span>
+                        <h4>Local Weather Forecast</h4>
+                      </div>
+                      <span className={`weather-front-chip weather-status-${weatherRiskLevel?.toLowerCase() || 'loading'}`}>
+                        <i /> {weatherRiskLevel ? `72H PEAK: ${weatherRiskLevel}` : 'WAITING FOR FEED'}
+                      </span>
+                    </div>
+
+                    <div className="weather-kpi-grid">
+                      <article className="weather-kpi-card wind-kpi">
+                        <span className="weather-kpi-icon"><Wind size={16} /></span>
+                        <span className="weather-kpi-label">PEAK WIND</span>
+                        <strong>{weatherForecastData.length ? weatherExtremes.peakWind : '—'}<small> KTS</small></strong>
+                        <span className="weather-kpi-note">MAX OVER NEXT 72H</span>
+                      </article>
+                      <article className="weather-kpi-card swell-kpi">
+                        <span className="weather-kpi-icon"><Waves size={16} /></span>
+                        <span className="weather-kpi-label">MAX WAVE (HS)</span>
+                        <strong>{weatherForecastData.length ? weatherExtremes.peakWave.toFixed(1) : '—'}<small> M</small></strong>
+                        <span className="weather-kpi-note">MAX OVER NEXT 72H</span>
+                      </article>
+                      <article className="weather-kpi-card pressure-kpi">
+                        <span className="weather-kpi-icon"><Gauge size={16} /></span>
+                        <span className="weather-kpi-label">CURRENT PRESSURE</span>
+                        <strong>{weatherCurrentPressure ?? '—'}<small> HPA</small></strong>
+                        <span className="weather-kpi-note">
+                          {pressureTrend === null ? '72H TREND PENDING'
+                            : `${pressureTrend > 0 ? '↓' : pressureTrend < 0 ? '↑' : '→'} ${Math.abs(pressureTrend)} HPA / 72H`}
+                        </span>
+                      </article>
+                    </div>
+
+                    <div className="weather-chart-heading">
+                      <h4 className="section-title">Meteorological Forecast (72-Hour)</h4>
+                      <span>OPEN-METEO MODEL • 3-HOUR INTERVALS</span>
+                    </div>
+                    <div className="weather-chart-wrap">
+                      {weatherForecastData.length ? (
+                      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                        <AreaChart data={weatherForecastData} margin={{ top: 8, right: 0, left: -18, bottom: 0 }}>
+                          <defs>
+                            <linearGradient id="windForecastFill" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stopColor="#38bdf8" stopOpacity={0.28} />
+                              <stop offset="95%" stopColor="#38bdf8" stopOpacity={0.01} />
+                            </linearGradient>
+                            <linearGradient id="waveForecastFill" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stopColor="#f5b84b" stopOpacity={0.19} />
+                              <stop offset="95%" stopColor="#f5b84b" stopOpacity={0.01} />
+                            </linearGradient>
+                          </defs>
+                          <CartesianGrid stroke="#94a3b8" strokeOpacity={0.13} strokeDasharray="3 5" vertical={false} />
+                          <XAxis
+                            dataKey="hour"
+                            interval={5}
+                            tick={{ fill: '#8497a4', fontSize: 9, fontFamily: 'Space Mono, Consolas, monospace' }}
+                            tickLine={false}
+                            axisLine={false}
+                          />
+                          <YAxis
+                            yAxisId="wind"
+                            domain={[0, 60]}
+                            ticks={[0, 20, 40, 60]}
+                            tick={{ fill: '#56c9f4', fontSize: 9, fontFamily: 'Space Mono, Consolas, monospace' }}
+                            tickLine={false}
+                            axisLine={false}
+                            width={32}
+                          />
+                          <YAxis
+                            yAxisId="wave"
+                            orientation="right"
+                            domain={[0, 10]}
+                            ticks={[0, 5, 10]}
+                            tick={{ fill: '#f4bd57', fontSize: 9, fontFamily: 'Space Mono, Consolas, monospace' }}
+                            tickLine={false}
+                            axisLine={false}
+                            width={26}
+                          />
+                          <Tooltip
+                            content={<AnalyticsTooltip />}
+                            cursor={{ stroke: 'rgba(226, 239, 244, 0.24)', strokeDasharray: '3 3' }}
+                          />
+                          <Legend
+                            verticalAlign="bottom"
+                            height={28}
+                            iconType="circle"
+                            wrapperStyle={{ color: '#a5b4c0', fontSize: '10px', fontFamily: 'Space Mono, Consolas, monospace' }}
+                          />
+                          <Area
+                            yAxisId="wind"
+                            type="monotone"
+                            dataKey="windKts"
+                            name="Wind Speed (KTS)"
+                            stroke="#38bdf8"
+                            strokeWidth={2.5}
+                            fill="url(#windForecastFill)"
+                            activeDot={{ r: 4, fill: '#7dd3fc', stroke: '#07131c', strokeWidth: 2 }}
+                          />
+                          <Area
+                            yAxisId="wave"
+                            type="monotone"
+                            dataKey="waveM"
+                            name="Wave Height (Hs)"
+                            stroke="#f5b84b"
+                            strokeWidth={2.5}
+                            fill="url(#waveForecastFill)"
+                            activeDot={{ r: 4, fill: '#fcd28b', stroke: '#07131c', strokeWidth: 2 }}
+                          />
+                        </AreaChart>
+                      </ResponsiveContainer>
+                      ) : (
+                        <div className="weather-feed-message" role="status">
+                          {weatherFeedStatus === 'LOADING'
+                            ? `Loading ${selectedWeatherLocation.name} weather forecast…`
+                            : `Weather forecast unavailable${weatherFeedError ? `: ${weatherFeedError}` : '.'}`}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="threat-matrix-legend weather-threats">
+                      <div className={`tm-item threat-nominal ${weatherRiskLevel === 'NOMINAL' ? 'is-current' : ''}`}>
+                        <div className="tm-color-bar" style={{ background: '#10b981' }}></div>
+                        <div className="tm-info">
+                          <strong><CheckCircle2 size={14} color="#10b981" /> NOMINAL</strong>
+                          <p>Wind &lt; 25 KTS and waves &lt; 3.5 M.</p>
+                        </div>
+                      </div>
+                      <div className={`tm-item threat-elevated ${weatherRiskLevel === 'ELEVATED' ? 'is-current' : ''}`}>
+                        <div className="tm-color-bar" style={{ background: '#f59e0b' }}></div>
+                        <div className="tm-info">
+                          <strong><AlertTriangle size={14} color="#f59e0b" /> ELEVATED</strong>
+                          <p>Wind 25–39 KTS or waves 3.5–5.9 M.</p>
+                        </div>
+                      </div>
+                      <div className={`tm-item threat-critical ${weatherRiskLevel === 'CRITICAL' ? 'is-current' : ''}`}>
+                        <div className="tm-color-bar" style={{ background: '#ef4444' }}></div>
+                        <div className="tm-info">
+                          <strong><ShieldAlert size={14} color="#ef4444" /> CRITICAL</strong>
+                          <p>Wind ≥ 40 KTS or waves ≥ 6.0 M.</p>
+                        </div>
+                      </div>
                     </div>
                   </div>
-                  <div className="tm-item">
-                    <div className="tm-color-bar" style={{ background: '#ef4444' }}></div>
-                    <div className="tm-info">
-                      <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                        <ShieldAlert size={14} color="#ef4444" /> CRITICAL
-                      </strong>
-                      <p>Severe gridlock detected. Imminent logistics delays.</p>
-                    </div>
-                  </div>
-                </div>
+                )}
               </div>
             )}
 
