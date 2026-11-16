@@ -1,6 +1,7 @@
 // frontend/src/pages/PortTerminal3D.jsx
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import ManualCraneSim from './ManualCraneSim';
 
 const CAMERA_MODES = [
   { id: 1, key: '1', label: 'ORBIT' },
@@ -95,6 +96,7 @@ const PortTerminal3D = ({
 
   const [isOperationStarted, setIsOperationStarted] = useState(false);
   const isOperationStartedRef = useRef(false);
+  const [showManualCrane, setShowManualCrane] = useState(false);
 
   const [hud, setHud] = useState({
     activeLiftNum: 1,
@@ -956,82 +958,177 @@ const PortTerminal3D = ({
     >
       <div ref={mountRef} style={{ width: '100vw', height: '100vh' }} />
 
-      {/* 🔥 THE STANDBY STATE / RED BOX CONTROL PANEL */}
-      {!isOperationStarted && (
+      {/* STANDALONE MANUAL STS CRANE SANDBOX OVERLAY */}
+      {showManualCrane && (
+        <ManualCraneSim
+          shipmentBatch={normalizedBatch}
+          weatherState={liveWeather}
+          onExit={() => setShowManualCrane(false)}
+        />
+      )}
+
+      {/* SENIOR UI/UX STANDBY DISPATCH CARD (AMBER / SKY BLUE TOS PALETTE) */}
+      {!isOperationStarted && !showManualCrane && (
         <div
           style={{
             position: 'absolute',
             inset: 0,
             zIndex: 10030,
-            background: 'rgba(5, 8, 17, 0.75)',
-            backdropFilter: 'blur(4px)',
+            background: 'radial-gradient(circle at center, rgba(6, 10, 19, 0.28) 0%, rgba(6, 10, 19, 0.68) 100%)',
+            backdropFilter: 'blur(2px)',
             display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center'
+            alignItems: 'flex-end',
+            justifyContent: 'center',
+            paddingBottom: 34
           }}
         >
           <div
             style={{
-              width: 480,
-              background: '#0b1120',
-              border: '1px solid #ef4444',
-              borderRadius: 12,
+              width: 540,
+              background: 'rgba(11, 17, 32, 0.94)',
+              backdropFilter: 'blur(18px)',
+              border: '1px solid rgba(56, 189, 248, 0.4)',
+              borderTop: '3px solid #facc15',
+              borderRadius: 14,
               padding: '20px 24px',
-              boxShadow: '0 24px 50px rgba(0, 0, 0, 0.8), 0 0 0 2px rgba(239, 68, 68, 0.25)',
+              boxShadow: '0 24px 60px rgba(0, 0, 0, 0.85), 0 0 28px rgba(56, 189, 248, 0.14)',
               display: 'flex',
               flexDirection: 'column',
-              gap: 16
+              gap: 14
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <div style={{ width: 12, height: 12, borderRadius: '50%', background: '#ef4444', boxShadow: '0 0 10px #ef4444', animation: 'pulse 1.5s infinite' }} />
-              <h2 style={{ margin: 0, color: '#f8fafc', fontSize: 18, fontFamily: "'Space Mono', monospace", letterSpacing: 0.5 }}>
-                TOS STANDBY: AWAITING AUTHORIZATION
-              </h2>
-            </div>
-            
-            <p style={{ margin: 0, color: '#94a3b8', fontSize: 13, lineHeight: 1.5 }}>
-              Quayside STS Gantry Crane #03 is locked in standby mode. Verify the incoming batch manifest and Min-Heap priority sorting before authorizing multi-lift stowage operations.
-            </p>
+            {/* Top Status Row */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                <span
+                  style={{
+                    width: 9,
+                    height: 9,
+                    borderRadius: '50%',
+                    background: '#facc15',
+                    boxShadow: '0 0 10px #facc15'
+                  }}
+                />
+                <span
+                  style={{
+                    fontFamily: "'Space Mono', monospace",
+                    fontSize: 11,
+                    fontWeight: 700,
+                    color: '#facc15',
+                    letterSpacing: 0.6
+                  }}
+                >
+                  BERTH 02 // STS CRANE #03 READY
+                </span>
+              </div>
 
-            <div style={{ background: '#111827', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 8, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div style={{ fontSize: 10, color: '#64748b', fontWeight: 700, fontFamily: "'Space Mono', monospace" }}>
-                INCOMING BATCH MANIFEST (SORTED)
+              <span
+                style={{
+                  fontFamily: "'Space Mono', monospace",
+                  fontSize: 10,
+                  fontWeight: 700,
+                  padding: '3px 8px',
+                  borderRadius: 6,
+                  background: 'rgba(56, 189, 248, 0.12)',
+                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                  color: '#38bdf8'
+                }}
+              >
+                {totalLifts} {totalLifts === 1 ? 'LIFT' : 'LIFTS'} • POD: {destination.toUpperCase()}
+              </span>
+            </div>
+
+            {/* Compact Stowage Manifest */}
+            <div
+              style={{
+                background: 'rgba(15, 23, 42, 0.85)',
+                border: '1px solid rgba(255, 255, 255, 0.08)',
+                borderRadius: 10,
+                padding: '10px 12px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 7
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  fontSize: 9.5,
+                  color: '#64748b',
+                  fontWeight: 700,
+                  fontFamily: "'Space Mono', monospace"
+                }}
+              >
+                <span>MIN-HEAP STOWAGE MANIFEST</span>
+                <span>DEDICATED CELL SLOT</span>
               </div>
               {liftSpecs.map((spec, i) => (
-                <div key={spec.shipId} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 8px', background: 'rgba(255,255,255,0.03)', borderRadius: 4, borderLeft: `3px solid #${spec.primaryHex.toString(16).padStart(6, '0')}` }}>
+                <div
+                  key={spec.shipId}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '7px 10px',
+                    background: 'rgba(255, 255, 255, 0.03)',
+                    borderRadius: 6,
+                    borderLeft: `3px solid #${spec.primaryHex.toString(16).padStart(6, '0')}`
+                  }}
+                >
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                    <span style={{ fontSize: 12, fontWeight: 600, color: '#e2e8f0' }}>{spec.cargoName}</span>
-                    <span style={{ fontSize: 10, color: '#94a3b8', fontFamily: "'Space Mono', monospace" }}>{spec.shipId} ➔ {spec.slot}</span>
+                    <span style={{ fontSize: 12.5, fontWeight: 600, color: '#f8fafc' }}>
+                      {spec.cargoName}
+                    </span>
+                    <span style={{ fontSize: 10, color: '#94a3b8', fontFamily: "'Space Mono', monospace" }}>
+                      {spec.shipId} • {spec.weightKg.toLocaleString()} kg ({spec.teuCount} TEU)
+                    </span>
                   </div>
-                  <span style={{ fontSize: 11, fontWeight: 700, color: '#38bdf8', fontFamily: "'Space Mono', monospace" }}>
-                    LIFT #{i + 1}
-                  </span>
+                  <div style={{ textAlign: 'right' }}>
+                    <div
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        color: '#38bdf8',
+                        fontFamily: "'Space Mono', monospace"
+                      }}
+                    >
+                      LIFT #{i + 1}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 10,
+                        color: '#facc15',
+                        fontFamily: "'Space Mono', monospace"
+                      }}
+                    >
+                      {spec.slot.split('•')[0].trim()}
+                    </div>
+                  </div>
                 </div>
               ))}
             </div>
 
             <button
+              type="button"
               onClick={handleStartOperation}
               style={{
                 width: '100%',
-                padding: '14px',
-                background: '#ef4444',
-                color: '#ffffff',
+                padding: '13px 16px',
+                background: '#2ecc71',
+                color: '#060a13',
                 border: 'none',
                 borderRadius: 8,
-                fontSize: 13,
+                fontSize: 12,
                 fontWeight: 700,
                 fontFamily: "'Space Mono', monospace",
                 cursor: 'pointer',
-                boxShadow: '0 4px 14px rgba(239, 68, 68, 0.4)',
-                transition: 'all 0.2s',
-                marginTop: 4
+                boxShadow: '0 6px 20px rgba(46, 204, 113, 0.35)',
+                transition: 'all 0.15s ease',
+                marginTop: 2
               }}
-              onMouseOver={(e) => e.target.style.background = '#dc2626'}
-              onMouseOut={(e) => e.target.style.background = '#ef4444'}
             >
-              [ START OPERATION // COMMENCE HOISTING ]
+              [ AUTHORIZE LIFT ]
             </button>
           </div>
         </div>
@@ -1299,7 +1396,7 @@ const PortTerminal3D = ({
         </button>
       </div>
 
-      {/* TOP RIGHT CONTROLS: [⏩ SKIP TO SEA TRANSIT], EXIT & 4-MODE CAMERA DIRECTOR */}
+      {/* TOP RIGHT CONTROLS: EXIT, MANUAL CRANE OVERRIDE CARD & 4-MODE CAMERA DIRECTOR */}
       <div
         style={{
           position: 'absolute',
@@ -1309,49 +1406,78 @@ const PortTerminal3D = ({
           flexDirection: 'column',
           alignItems: 'flex-end',
           gap: 10,
-          zIndex: 10025
+          zIndex: 10035
         }}
       >
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button
-            type="button"
-            onClick={handleLaunchSeaTransit}
-            style={{
-              height: 36,
-              padding: '0 14px',
-              borderRadius: 9,
-              background: 'rgba(46, 204, 113, 0.16)',
-              border: '1px solid #2ecc71',
-              color: '#2ecc71',
-              fontFamily: "'Space Mono', monospace",
-              fontSize: 11,
-              fontWeight: 700,
-              cursor: 'pointer'
-            }}
-          >
-            [⏩ SKIP TO SEA TRANSIT]
-          </button>
-
-          {onExit && (
+        {onExit && (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <button
               type="button"
               onClick={onExit}
               style={{
                 height: 36,
-                padding: '0 13px',
-                borderRadius: 9,
-                background: 'rgba(11, 17, 32, 0.9)',
+                padding: '0 14px',
+                borderRadius: 10,
+                background: 'rgba(10, 14, 23, 0.88)',
+                backdropFilter: 'blur(14px)',
                 border: '1px solid rgba(239, 68, 68, 0.45)',
                 color: '#ef4444',
                 fontFamily: "'Space Mono', monospace",
                 fontSize: 11,
-                fontWeight: 700,
+                fontWeight: 'bold',
                 cursor: 'pointer'
               }}
             >
-              [✕ COMMAND MAP]
+              [✕ RETURN TO COMMAND MAP]
             </button>
-          )}
+          </div>
+        )}
+
+        {/* MANUAL TRAINING OVERRIDE CARD (Harmonized with VesselHelm3D.jsx) */}
+        <div
+          style={{
+            width: 220,
+            background: 'rgba(11, 17, 32, 0.9)',
+            backdropFilter: 'blur(14px)',
+            border: '1px solid #f59e0b',
+            borderRadius: 12,
+            padding: 10,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            boxShadow: '0 4px 16px rgba(245, 158, 11, 0.2)'
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: 10, color: '#94a3b8', fontWeight: 700, fontFamily: "'Space Mono', monospace" }}>
+              KINEMATICS:
+            </span>
+            <span style={{ fontSize: 11, color: '#38bdf8', fontWeight: 700, fontFamily: "'Space Mono', monospace" }}>
+              AUTOPILOT
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowManualCrane(true);
+            }}
+            style={{
+              width: '100%',
+              background: 'rgba(245, 158, 11, 0.15)',
+              color: '#f59e0b',
+              border: '1px solid #f59e0b',
+              borderRadius: 8,
+              padding: '8px',
+              fontFamily: "'Space Mono', monospace",
+              fontSize: 10,
+              fontWeight: 'bold',
+              cursor: 'pointer',
+              transition: 'all 0.2s'
+            }}
+          >
+            🎮 MANUAL CRANE TRAINING
+          </button>
         </div>
 
         {/* 2x2 Matrix Camera Director Grid */}
