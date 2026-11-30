@@ -11,9 +11,7 @@ const AuthPage = ({ initialMode, onClose }) => {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [instructorInviteCode, setInstructorInviteCode] = useState("");
   const [isAdminMode, setIsAdminMode] = useState(false);
-  const [isInstructorMode, setIsInstructorMode] = useState(false);
   
   // UI State
   const [showPassword, setShowPassword] = useState(false);
@@ -50,9 +48,8 @@ const AuthPage = ({ initialMode, onClose }) => {
       return;
     }
 
-    const path = isLogin ? "login" : isInstructorMode ? "register/instructor" : "register";
+    const path = isLogin ? "login" : "register";
     const payload = { username, password };
-    if (!isLogin && isInstructorMode) payload.invite_code = instructorInviteCode;
     
     try {
       const response = await fetch(`http://127.0.0.1:8000/${path}`, {
@@ -65,12 +62,9 @@ const AuthPage = ({ initialMode, onClose }) => {
       
       if (response.ok) {
         if (isLogin) {
-          const requiredRole = isAdminMode ? 'admin' : isInstructorMode ? 'instructor' : null;
-          if (requiredRole && data.role !== requiredRole) {
+          if (isAdminMode && data.role !== 'admin') {
             setIsSuccess(false);
-            setMessage(isAdminMode
-              ? "ACCESS DENIED: This account does not have admin access."
-              : "ACCESS DENIED: This account does not have instructor access.");
+            setMessage("ACCESS DENIED: This account does not have admin access.");
             localStorage.removeItem('username');
             localStorage.removeItem('role');
             return;
@@ -79,36 +73,12 @@ const AuthPage = ({ initialMode, onClose }) => {
           setIsSuccess(true);
           setMessage("Login Successful! Redirecting...");
           
-          localStorage.setItem('username', data.user || username); // Fallback to state if data.user is missing
-          localStorage.setItem('role', data.role); // 🔥 Save role for Admin.jsx to check
-          const destination = data.role === 'admin'
-            ? '/admin'
-            : data.role === 'instructor'
-              ? '/instructor'
-              : '/dashboard';
+          localStorage.setItem('username', data.user || username);
+          localStorage.setItem('role', data.role);
+          const destination = data.role === 'admin' ? '/admin' : '/dashboard';
           navigate(destination, { replace: true });
 
           setUsername(""); setPassword(""); setConfirmPassword("");
-        } else if (isInstructorMode) {
-          const loginResponse = await fetch('http://127.0.0.1:8000/login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username, password }),
-          });
-          const loginData = await loginResponse.json();
-          if (!loginResponse.ok || loginData.role !== 'instructor') {
-            setIsSuccess(false);
-            setMessage("Instructor account created, but automatic sign-in failed. Please sign in again.");
-            setIsLogin(true);
-            return;
-          }
-
-          setIsSuccess(true);
-          setMessage("Instructor account created. Opening your dashboard...");
-          localStorage.setItem('username', loginData.user || username);
-          localStorage.setItem('role', loginData.role);
-          navigate('/instructor', { replace: true });
-          setUsername(""); setPassword(""); setConfirmPassword(""); setInstructorInviteCode("");
         } else {
           setIsSuccess(true);
           setMessage("Account created successfully! You can now log in.");
@@ -138,7 +108,6 @@ const AuthPage = ({ initialMode, onClose }) => {
 
   const switchAccessMode = (mode) => {
     setIsAdminMode(mode === 'admin');
-    setIsInstructorMode(mode === 'instructor');
     setMessage("");
     setPassword("");
   };
@@ -171,16 +140,12 @@ const AuthPage = ({ initialMode, onClose }) => {
         <div className="screen-title">
           {isAdminMode
             ? "System Overwatch"
-            : isInstructorMode
-              ? (isLogin ? "Instructor Portal" : "Create instructor account")
             : (isLogin ? "Welcome back" : "Create account")}
         </div>
         
         <div className="screen-subtitle">
           {isAdminMode
             ? "Provide clearance credentials for Admin access."
-            : isInstructorMode
-              ? (isLogin ? "Sign in with your instructor credentials." : "Use your instructor invite code to create an account.")
             : (isLogin 
                 ? "Secure access for WharfIntel Port Management." 
                 : "Passwords are hashed with a unique salt & pepper.")}
@@ -233,23 +198,6 @@ const AuthPage = ({ initialMode, onClose }) => {
           )}
         </div>
 
-        {!isLogin && isInstructorMode && (
-          <div className="form-group">
-            <label htmlFor="instructor-invite-code">Instructor Invite Code</label>
-            <div className="input-wrap">
-              <input
-                id="instructor-invite-code"
-                type="password"
-                autoComplete="off"
-                placeholder="provided by your administrator"
-                value={instructorInviteCode}
-                onChange={(e) => setInstructorInviteCode(e.target.value)}
-                required
-              />
-            </div>
-          </div>
-        )}
-
         {!isLogin && (
           <div className="form-group">
             <label className="con-firm">Confirm Password</label>
@@ -285,17 +233,9 @@ const AuthPage = ({ initialMode, onClose }) => {
                 type="button" 
                 className="admin-toggle-btn"
                 aria-pressed={isAdminMode}
-                onClick={() => switchAccessMode(isAdminMode ? 'commander' : 'admin')}
+                onClick={() => switchAccessMode(isAdminMode ? 'user' : 'admin')}
               >
-                {isAdminMode ? "Commander Login" : "Admin Login"}
-              </button>
-              <button
-                type="button"
-                className="admin-toggle-btn"
-                aria-pressed={isInstructorMode}
-                onClick={() => switchAccessMode(isInstructorMode ? 'commander' : 'instructor')}
-              >
-                {isInstructorMode ? "Commander Login" : "Instructor Login"}
+                {isAdminMode ? "User Login" : "Admin Login"}
               </button>
             </div>
           )}

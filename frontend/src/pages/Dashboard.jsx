@@ -634,9 +634,6 @@ const Dashboard = () => {
               <button className={activeMenu === 'analytics' ? 'active' : ''} onClick={() => { setActiveMenu('analytics'); navigate('/dashboard'); }}>
                 <PieChartIcon /> <span className="nav-text">Analytics</span>
               </button>
-              <button className={activeMenu === 'routing' ? 'active' : ''} onClick={() => { setActiveMenu('routing'); navigate('/dashboard'); }}>
-                <Compass size={20} className="nav-icon" /> <span className="nav-text">Route Planner</span>
-              </button>
             </nav>
           </div>
 
@@ -1232,18 +1229,7 @@ const Dashboard = () => {
               </div>
             )}
 
-            {/* TAB 3: ROUTE PLANNER */}
-            {activeMenu === 'routing' && (
-              <div className="workbench-tab-body">
-                <div className="panel-header" style={{ marginBottom: '12px' }}>
-                  <h3>Passage Planner</h3>
-                </div>
-                <PassagePlannerWidget
-                  onRouteCalculated={setActiveNauticalRoute}
-                  onClearRoute={() => setActiveNauticalRoute(null)}
-                />
-              </div>
-            )}
+            {/* TAB 3: ROUTE PLANNER (HIDDEN) */}
           </div>
         )}
 

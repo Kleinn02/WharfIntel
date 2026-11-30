@@ -530,13 +530,16 @@ const PortFlowModal = ({
     .toString()
     .padStart(2, '0')}:${(cutoffRemainingSec % 60).toString().padStart(2, '0')}`;
 
+  const isFinalizingRef = React.useRef(false);
+
   // Prevent saved activeStep=3 from bypassing Stage 2 while shipment is still holding in queue
   useEffect(() => {
+    if (isFinalizingRef.current || isProcessing) return;
     if (activeStep === 3 && isHoldingInQueue) {
       setActiveStep(2);
       syncBatchStorage(2, undefined);
     }
-  }, [activeStep, isHoldingInQueue]);
+  }, [activeStep, isHoldingInQueue, isProcessing]);
 
   const hsInfo = useMemo(() => resolveHsCode(cargoName, category), [cargoName, category]);
 
@@ -676,8 +679,9 @@ const PortFlowModal = ({
     return () => clearInterval(timer);
   }, [isScanningXray]);
 
-  const handleFinalApproval = () => {
-    if (isHoldingInQueue || !isBerthedLoading) return;
+  const handleFinalApproval = (launch3D = true) => {
+    if (isFinalizingRef.current || isHoldingInQueue || !isBerthedLoading) return;
+    isFinalizingRef.current = true;
     setIsProcessing(true);
     const nextDone = completedSteps.includes(3) ? completedSteps : [...completedSteps, 3];
     setCompletedSteps(nextDone);
@@ -691,7 +695,8 @@ const PortFlowModal = ({
         onComplete({
           success: true,
           finalHealth: 100,
-          stage: 'QUAYSIDE_CRANE_LOADING',
+          launch3D,
+          stage: launch3D ? 'QUAYSIDE_CRANE_LOADING' : 'SAIL_2D_ONLY',
           shipmentBatch: batchList,
           stowageSlots: assignedSlots,
           stowageSlot: assignedSlots[0],
@@ -699,7 +704,7 @@ const PortFlowModal = ({
           equipment: selectedEquipment
         });
       }
-    }, 340);
+    }, 100);
   };
 
   const activeTourConfig = tourStep > 0 ? TOUR_STEPS[tourStep - 1] : null;
@@ -1557,22 +1562,39 @@ const PortFlowModal = ({
                 </div>
               </div>
 
-              <footer className="pf-footer">
+              <footer className="pf-footer" style={{ gap: '10px', flexWrap: 'wrap' }}>
                 <div className="pf-footer-meta">
-                  <span className="pf-mono">PORT AUTHORITY CLEARANCE:</span> All 3 PCS/TOS clearance stages verified. Vessel cleared for loading.
+                  <span className="pf-mono">PORT AUTHORITY CLEARANCE:</span> All 3 PCS/TOS stages verified. Choose 2D dispatch or 3D crane ops.
                 </div>
-                <button
-                  type="button"
-                  className={`pf-action-btn pf-action-btn-emerald ${
-                    tourStep === 4 ? 'pf-spotlight-active' : ''
-                  }`}
-                  disabled={isProcessing}
-                  onClick={handleFinalApproval}
-                >
-                  {isProcessing
-                    ? 'AUTHORIZING CRANE HOIST...'
-                    : '[APPROVE STOWAGE & LAUNCH 3D CRANE LOADING →]'}
-                </button>
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className="pf-secondary-btn pf-mono"
+                    style={{
+                      padding: '10px 14px',
+                      borderColor: 'rgba(56, 189, 248, 0.55)',
+                      color: '#38bdf8',
+                      background: 'rgba(56, 189, 248, 0.12)',
+                      whiteSpace: 'nowrap'
+                    }}
+                    disabled={isProcessing}
+                    onClick={() => handleFinalApproval(false)}
+                  >
+                    {isProcessing ? 'DISPATCHING...' : '[✓ APPROVE & SAIL (2D MAP)]'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`pf-action-btn pf-action-btn-emerald ${
+                      tourStep === 4 ? 'pf-spotlight-active' : ''
+                    }`}
+                    disabled={isProcessing}
+                    onClick={() => handleFinalApproval(true)}
+                  >
+                    {isProcessing
+                      ? 'AUTHORIZING CRANE HOIST...'
+                      : '[LAUNCH 3D CRANE LOADING →]'}
+                  </button>
+                </div>
               </footer>
             </section>
           )}

@@ -4,9 +4,7 @@ import { CheckCircle2, AlertTriangle, Clock, Play, FastForward, Zap, X, ArrowLef
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import './Simulation.css';
-import AssessmentModal from './AssessmentModal';
-import VesselAssessmentSim from './VesselAssessmentSim';
-import VesselHelm3D from './VesselHelm3D'; // 🔥 NEW: 3D Boat Physics Simulator
+import VesselHelm3D from './VesselHelm3D'; // 🔥 3D Ship Practice Simulator
 import TruckHaul3D from './TruckHaul3D'; // 🔥 NEW: 3D Inland Truck Simulator
 import PortFlowModal from './PortFlowModal'; // 🎫 Phase B: PCS/TOS 5-Ticket Clearance Workflow
 import PortTerminal3D from './PortTerminal3D'; // 🏗️ Phase C: 3D Quayside & Gantry Crane Loading Simulation
@@ -234,12 +232,14 @@ const Simulation = () => {
   const [isWeatherModalOpen, setIsWeatherModalOpen] = useState(false); // 🔥 NEW: Controls Macro-Climate Modal
   const [missionTime, setMissionTime] = useState("0:00"); // 🔥 NEW: Tactical Shift Countdown
   const [relaunchEvent, setRelaunchEvent] = useState(null); // 🔥 THE FIX: Added Relaunch State!
+  const [tacticalHazardEvent, setTacticalHazardEvent] = useState(null); // Macro weather / congestion freeze modal
+  const [tacticalSecondsLeft, setTacticalSecondsLeft] = useState(100);
+  const [emergencyDeadlines, setEmergencyDeadlines] = useState({}); // { [shipId]: epochMs }
   const [assessmentConfig, setAssessmentConfig] = useState(null);
   const [truckSimEvent, setTruckSimEvent] = useState(null); // 🔥 Tracks active 3D Truck Haul
   const [portFlowEvent, setPortFlowEvent] = useState(null); // 🎫 Tracks active PortFlow Clearance Modal
   const [craneSimEvent, setCraneSimEvent] = useState(null); // 🏗️ Tracks active 3D Quayside Crane Loading
   const [debriefEvent, setDebriefEvent] = useState(null); // 📊 Tracks Phase D Post-Voyage Analytics Debrief Modal
-  const [useLegacyQuiz, setUseLegacyQuiz] = useState(false); // 🔥 Keeps quiz hidden unless toggled!
   const [ticketForm, setTicketForm] = useState({
     cargo: 'Cavendish Bananas',
     weight: '25000',
@@ -252,12 +252,6 @@ const Simulation = () => {
   const [selectedTrackingId, setSelectedTrackingId] = useState(null);
   const [flyTarget, setFlyTarget] = useState(null);
   const [isAutoFollow, setIsAutoFollow] = useState(false); // 🔥 AUTO Camera State
-  const [isDispatchPopoverOpen, setIsDispatchPopoverOpen] = useState(false);
-  const [activeScenario, setActiveScenario] = useState(null);
-  const [scenariosList, setScenariosList] = useState([]);
-  const [selectedScenarioId, setSelectedScenarioId] = useState(null);
-  const [instructorEvalScenario, setInstructorEvalScenario] = useState(null);
-  const dispatchPopoverRef = useRef(null);
   const [fleetFilter, setFleetFilter] = useState('ALL'); // 🔥 FIX: The missing filter state!
   const [showBoosters, setShowBoosters] = useState(false);
   const [terminalQueueData, setTerminalQueueData] = useState({
@@ -308,6 +302,19 @@ const Simulation = () => {
     return () => clearInterval(cTimer);
   }, []);
 
+  // 100-second countdown & 1Hz heartbeat pulse for the Crisis Hazard Modal
+  useEffect(() => {
+    if (!tacticalHazardEvent) {
+      setTacticalSecondsLeft(100);
+      return;
+    }
+    setTacticalSecondsLeft(100);
+    const countdownId = setInterval(() => {
+      setTacticalSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(countdownId);
+  }, [tacticalHazardEvent]);
+
   // 🔥 MOCK FUNCTION: Strictly UI for the presentation demo!
   const handleMockPurchase = (itemName) => {
     setShowBoosters(false);
@@ -325,27 +332,24 @@ const Simulation = () => {
     return null;
   };
 
-  // 🔥 AUTO FOLLOW COMPONENT (Dynamic Zoom & Warp Safety)
-  const AutoFollowCamera = ({ targetPos, isAutoFollow, transportType, currentSpeed, isWarpFlying }) => {
+  // 🔥 AUTO FOLLOW COMPONENT (Dynamic Zoom & Warp Safety — Active Across Transit & Clearance)
+  const AutoFollowCamera = ({ targetPos, isAutoFollow, transportType, shipStatus, currentSpeed, isWarpFlying }) => {
     const map = useMap();
 
     useEffect(() => {
-      // Hold off immediate setView snapping while smooth flyTo warp lock-on is in progress
       if (isAutoFollow && targetPos && !isWarpFlying) {
-        // Truck = Zoom 15, Sea Vessel = Zoom 10
-        const targetZoom = transportType === 'truck' ? 15 : 10;
-        
-        // 🔥 CRITICAL FIX: If speed is > 1 (Warping), disable smooth animation 
-        // to prevent Leaflet from crashing/graying out the map.
-        const isWarping = currentSpeed > 1;
-        
-        map.setView(targetPos, targetZoom, { 
-          animate: !isWarping, 
-          duration: isWarping ? 0 : 0.5 
+        // Clearance (Queued/Loading) or Truck = Zoom 15, Open Sea Vessel = Zoom 10
+        const isClearanceStage = shipStatus === 'Queued' || shipStatus === 'Loading';
+        const targetZoom = isClearanceStage || transportType === 'truck' ? 15 : 10;
+        const isWarping = (currentSpeed || 0) > 1;
+
+        map.setView(targetPos, targetZoom, {
+          animate: !isWarping,
+          duration: isWarping ? 0 : 0.5
         });
       }
-    }, [targetPos, isAutoFollow, map, transportType, currentSpeed, isWarpFlying]);
-    
+    }, [targetPos, isAutoFollow, map, transportType, shipStatus, currentSpeed, isWarpFlying]);
+
     return null;
   };
 
@@ -366,30 +370,19 @@ const Simulation = () => {
         }
       }
       
-      // 🔥 NEW: LISTEN FOR ADMIN WEATHER OVERRIDES
+      // 🔥 NEW: LISTEN FOR ADMIN WEATHER OVERRIDES & TARGETED STORM INJECTIONS
       if (data.event === 'SYNC_WEATHER') {
         setWeatherSyncTrigger(prev => prev + 1); // This tells WeatherHUD to re-fetch instantly!
         addTerminalLog(`> GLOBAL DIRECTIVE: ${data.action}`, 'highlight');
       }
 
-      // 🔥 DETECT TACTICAL DEPLOYMENT
-      if (data.event === 'SYNC_SCENARIO' && data.scenario) {
-        const incomingId = data.scenario.id || `SCN-${Date.now()}`;
-        const normalizedIncoming = {
-          ...data.scenario,
-          id: incomingId,
-          status: 'new'
-        };
-        setActiveScenario(normalizedIncoming);
-        setScenariosList((prev) => {
-          const withoutDup = prev
-            .filter((item) => item.id !== incomingId && item.name !== normalizedIncoming.name)
-            .map((item) => (item.status === 'new' ? { ...item, status: 'ongoing' } : item));
-          return [normalizedIncoming, ...withoutDup];
-        });
-        setSelectedScenarioId(incomingId);
-        addTerminalLog("> TACTICAL ALERT: New mission scenario deployed by instructor.", 'highlight');
-        setIsDispatchPopoverOpen(true);
+      if (data.event === 'INJECT_STORM') {
+        setWeatherSyncTrigger(prev => prev + 1);
+        addTerminalLog(
+          `> METEOROLOGICAL ALERT: ${data.severity} front locked on ${data.ship_id} (${data.immediate ? 'IMMEDIATE' : `${data.progress_percent}% milestone`}).`,
+          'warning'
+        );
+        fetchGameState();
       }
 
       // 🔥 BERTH CLEARANCE & PRIORITY QUEUE
@@ -525,7 +518,6 @@ const Simulation = () => {
         stowageSlot: slots[0]
       });
     } else if (savedStage === 'OCEAN_TRANSIT') {
-      setUseLegacyQuiz(false);
       setAssessmentConfig({ event: shipObj, type: 'PUSH', health });
     } else if (savedStage === 'VOYAGE_DEBRIEF') {
       setDebriefEvent({
@@ -655,6 +647,7 @@ const Simulation = () => {
         
         localStorage.setItem(`offset_${shipObj.id}`, newOffset.toString());
         localStorage.setItem(`wharf_stage_${shipObj.id}`, 'OCEAN_TRANSIT');
+        localStorage.setItem(`wharf_cleared_${shipObj.id}`, 'true');
         localStorage.setItem(`speed_${shipObj.id}`, '1');
       }
 
@@ -762,6 +755,30 @@ const Simulation = () => {
     const d = new Date(ms);
     if (type === 'date') return `${d.getDate()} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()]}`;
     return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
+  };
+
+  const formatEtaAndRemaining = (ship) => {
+    if (!ship) return { etaText: '--', remainingText: '--', isArrived: false };
+    if (ship.status === 'Arrived') {
+      return {
+        etaText: `${formatShopeeTime(ship.startTime + ship.duration, 'date')}, ${formatShopeeTime(ship.startTime + ship.duration, 'time')}`,
+        remainingText: 'ARRIVED',
+        isArrived: true
+      };
+    }
+    const shipPersonalTime = Date.now() + (ship.timeOffset || 0);
+    const remainingMs = Math.max(0, (ship.startTime + ship.duration) - shipPersonalTime);
+    // Live wall-clock ETA adjusts dynamically when paused in Clearance (Queued/Loading) or warped
+    const liveEtaMs = Date.now() + remainingMs;
+    const etaText = `${formatShopeeTime(liveEtaMs, 'date')}, ${formatShopeeTime(liveEtaMs, 'time')}`;
+
+    const totalMins = Math.floor(remainingMs / 60000);
+    const days = Math.floor(totalMins / (60 * 24));
+    const hours = Math.floor((totalMins % (60 * 24)) / 60);
+    const mins = totalMins % 60;
+    const remainingText = days > 0 ? `${days}d ${hours}h ${mins}m` : `${hours}h ${mins}m`;
+
+    return { etaText, remainingText, isArrived: false };
   };
 
   const getGateInProgress = (waypoints = []) => {
@@ -930,62 +947,6 @@ const Simulation = () => {
     return () => clearInterval(qPoll);
   }, [userId]);
 
-  useEffect(() => {
-    const fetchActiveScenario = async () => {
-      try {
-        const res = await fetch(`${API_BASE}/instructor/scenarios`);
-        if (res.ok) {
-          const data = await res.json();
-          const rawList = Array.isArray(data)
-            ? data
-            : Array.isArray(data?.scenarios)
-            ? data.scenarios
-            : data && data.name
-            ? [data]
-            : [];
-
-          const formatted = rawList
-            .filter((item) => item && item.name)
-            .map((item, idx) => ({
-              ...item,
-              id: item.id || `SCN-${idx + 1}`,
-              status: item.status || (idx === 0 ? 'new' : 'ongoing')
-            }));
-
-          setScenariosList(formatted);
-          if (formatted.length > 0) {
-            setActiveScenario(formatted[0]);
-            setSelectedScenarioId((prev) => prev || formatted[0].id);
-          } else {
-            setActiveScenario(null);
-          }
-        }
-      } catch (e) {
-        setActiveScenario(null);
-      }
-    };
-    fetchActiveScenario();
-  }, []);
-
-  useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (dispatchPopoverRef.current && !dispatchPopoverRef.current.contains(e.target)) {
-        setIsDispatchPopoverOpen(false);
-      }
-    };
-    const handleEsc = (e) => {
-      if (e.key === 'Escape') setIsDispatchPopoverOpen(false);
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('keydown', handleEsc);
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleEsc);
-    };
-  }, []);
-
-  // --- ENGINES ---
-
   // --- ENGINES ---
   useEffect(() => {
     const tickRateMs = 1000;
@@ -1018,21 +979,60 @@ const Simulation = () => {
 
   useEffect(() => {
     activeExports.forEach(ship => {
+      // Check active 02:00 emergency repair countdown
+      const deadline = emergencyDeadlines[ship.id];
+      if (deadline && ship.status === 'Outbound' && Date.now() >= deadline) {
+        setEmergencyDeadlines(prev => {
+          const next = { ...prev };
+          delete next[ship.id];
+          return next;
+        });
+        changeShipSpeed(ship.id, 0);
+        fetch(`${API_BASE}/ticketing/${ship.rawId}/tactical_decision`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'GROUNDING' })
+        }).then(() => fetchGameState());
+        addTerminalLog(`> EMERGENCY EXPIRED: ${ship.id} failed to reach Safe Harbor within 02:00. Contract Failed.`, 'warning');
+        setNotification({
+          title: 'EMERGENCY REPAIR TIMER EXPIRED',
+          message: `${ship.id} did not reach Safe Harbor before 00:00. Vessel lost.`,
+          type: 'error'
+        });
+        return;
+      }
+
       const shipPersonalTime = Date.now() + (ship.timeOffset || 0);
-      
       if (ship.stormTime && shipPersonalTime >= ship.stormTime && !ship.eventHandled && ship.status === 'Outbound') {
         const nav = calculateNavigation(ship);
-        if (nav.phase.type === 'truck') {
+        const progress = Math.min(Math.max(0, (shipPersonalTime - ship.startTime) / ship.duration), 0.99);
+
+        // Defer trigger until vessel reaches open-ocean (>= 40% progress)
+        if (nav.phase.type === 'truck' || progress < 0.40) {
           setActiveExports(prev => prev.map(s => s.id === ship.id ? { ...s, stormTime: shipPersonalTime + 3000 } : s));
-          return; 
+          return;
+        }
+        if (progress > 0.92) {
+          setActiveExports(prev => prev.map(s => s.id === ship.id ? { ...s, eventHandled: true } : s));
+          return;
         }
 
-        // Handled naturally via globalWeather telemetry without halting simulation with a Mayday popup
-        addTerminalLog(`> TELEMETRY: ${ship.id} traversing heavy weather sector under autonomous ballast control.`, 'warning');
-        setActiveExports(prev => prev.map(s => s.id === ship.id ? { ...s, eventHandled: true } : s));
+        // Auto-drop warp to 1x and freeze (0x) at hazard checkpoint
+        changeShipSpeed(ship.id, 0);
+        setActiveExports(prev => prev.map(s => s.id === ship.id ? { ...s, eventHandled: true, currentSpeed: 0 } : s));
+        addTerminalLog(`> HAZARD CHECKPOINT (${(progress * 100).toFixed(0)}%): ${ship.id} frozen at [${nav.pos[0].toFixed(3)}, ${nav.pos[1].toFixed(3)}] — Tactical decision required.`, 'warning');
+        if (!tacticalHazardEvent) {
+          setTacticalHazardEvent({
+            ship,
+            lat: nav.pos[0],
+            lng: nav.pos[1],
+            progress,
+            weatherState: globalWeather === 'CYCLONE' ? 'CYCLONE IMMINENT' : globalWeather
+          });
+        }
       }
     });
-  }, [simTime, activeExports]);
+  }, [simTime, activeExports, emergencyDeadlines, tacticalHazardEvent, globalWeather]);
 
   useEffect(() => {
     activeExports.forEach(ship => {
@@ -1045,7 +1045,13 @@ const Simulation = () => {
 
         // Gate-In Auto-Trigger at exact Export Processing Zone waypoint progress (Mandatory 3D Customs Clearance)
         const gateInThreshold = getGateInProgress(ship.waypoints || []);
-        if (progress >= gateInThreshold && ship.status === 'Outbound') {
+        const currentStage = localStorage.getItem(`wharf_stage_${ship.id}`);
+        const hasClearedPort =
+          currentStage === 'OCEAN_TRANSIT' ||
+          currentStage === 'QUAYSIDE_CRANE' ||
+          localStorage.getItem(`wharf_cleared_${ship.id}`) === 'true';
+
+        if (progress >= gateInThreshold && ship.status === 'Outbound' && !hasClearedPort) {
           const exactGateElapsed = ship.duration * gateInThreshold;
           const pinnedOffset = exactGateElapsed - (Date.now() - ship.startTime);
           localStorage.setItem(`offset_${ship.id}`, pinnedOffset.toString());
@@ -1091,6 +1097,15 @@ const Simulation = () => {
 
   // --- ACTIONS ---
   const handleShipArrival = async (ship) => {
+    const wasEmergencyDivert = Boolean(emergencyDeadlines[ship.id]);
+    if (wasEmergencyDivert) {
+      setEmergencyDeadlines(prev => {
+        const next = { ...prev };
+        delete next[ship.id];
+        return next;
+      });
+    }
+    localStorage.removeItem(`wharf_abandoned_${ship.id}`);
     setActiveExports(prev => prev.map(s => s.id === ship.id ? { ...s, status: 'Arrived' } : s));
     try {
       const res = await fetch(`${API_BASE}/ticketing/${ship.rawId}/arrive`, {
@@ -1164,9 +1179,15 @@ const Simulation = () => {
           localStorage.setItem(`wharf_weight_${newShipKey}`, String(payload.weight_kg));
           localStorage.setItem(`wharf_teu_${newShipKey}`, String(payload.teu_count));
           localStorage.setItem(`wharf_incoterm_${newShipKey}`, String(payload.incoterm));
+          if (createdData.astar_telemetry) {
+            localStorage.setItem(`wharf_astar_${newShipKey}`, JSON.stringify(createdData.astar_telemetry));
+          }
         }
         await fetchGameState(); 
-        addTerminalLog(`> OUTBOUND: ${ticketForm.cargo} [${payload.incoterm} • ${payload.teu_count} TEU • ${payload.weight_kg.toLocaleString()} kg] dispatched to ${ticketForm.destination}.`, 'highlight');
+        const astarInfo = createdData?.astar_telemetry
+          ? ` | A* Path: ${createdData.astar_telemetry.distance_nm} NM (${createdData.astar_telemetry.corridor_reason})`
+          : '';
+        addTerminalLog(`> OUTBOUND: ${ticketForm.cargo} [${payload.incoterm} • ${payload.teu_count} TEU • ${payload.weight_kg.toLocaleString()} kg] dispatched to ${ticketForm.destination}${astarInfo}.`, 'highlight');
         setTicketForm({ cargo: '', weight: '1500', destination: '', type: 'Perishable (Food)', scale: 'Global', incoterm: 'CIF', teuCount: 1 });
         
         const newShipsRes = await fetch(`${API_BASE}/admin/ticketing/active?username=${userId}`);
@@ -1269,13 +1290,16 @@ const Simulation = () => {
     DDP: "DDP Advisory: All-inclusive Door-to-Door forwarder coverage with pre-paid customs duties and full risk shield."
   };
 
-  // 🔥 PRIVACY FILTER: Allow up to 6 active consignments (2 full 3-slot vessels or multi-destination batches)
-  const MAX_ACTIVE_FLEET = 6;
+  // Enforce 3-cargo active deployment cap to match backend MAX_BATCH_SLOTS = 3
+  const MAX_ACTIVE_FLEET = 3;
   const myShips = activeExports.filter(ship => ship.commander === userId);
   const activeShipCount = myShips.filter(exp => exp.status !== 'Arrived' && exp.status !== 'Failed').length;
   const isFleetFull = activeShipCount >= MAX_ACTIVE_FLEET;
 
-  const trackedShip = activeExports.find(s => s.id === selectedTrackingId) || myShips.find(s => s.status === 'Outbound') || activeExports[activeExports.length - 1];
+  const trackedShip =
+    activeExports.find(s => s.id === selectedTrackingId) ||
+    myShips.find(s => ['Outbound', 'Queued', 'Loading'].includes(s.status)) ||
+    activeExports[activeExports.length - 1];
   let trackedNav = null;
   let progress = 0;
   if (trackedShip) {
@@ -1397,45 +1421,11 @@ const Simulation = () => {
         </div>
       )}
 
-      {/* 🔥 Top-Left Controls: Exit Button & Tactical Dispatch Beacon */}
+      {/* 🔥 Top-Left Exit Control */}
       {!isAutoFollow && (
         <div style={{ position: 'absolute', top: '20px', left: '20px', zIndex: 1000, display: 'flex', gap: '10px', alignItems: 'center' }}>
           <button className="sim-exit-btn" style={{ position: 'static' }} onClick={() => setShowExitModal(true)} title="Exit Simulation">
             <LogoutIcon/>
-          </button>
-          
-          <button
-            type="button"
-            className="sim-dispatch-beacon-btn"
-            onClick={() => setIsDispatchPopoverOpen(!isDispatchPopoverOpen)}
-            title="Tactical Evaluation Pending"
-            style={{
-              position: 'relative',
-              width: '42px',
-              height: '42px',
-              borderRadius: '8px',
-              background: 'rgba(15, 23, 42, 0.88)',
-              backdropFilter: 'blur(12px)',
-              border: '1px solid rgba(56, 189, 248, 0.45)',
-              color: '#38bdf8',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              boxShadow: '0 4px 16px rgba(0, 0, 0, 0.55)'
-            }}
-          >
-            <Radio size={20} />
-            <span style={{
-              position: 'absolute',
-              top: '6px',
-              right: '6px',
-              width: '8px',
-              height: '8px',
-              backgroundColor: '#38bdf8',
-              borderRadius: '50%',
-              boxShadow: '0 0 10px #38bdf8'
-            }} />
           </button>
         </div>
       )}
@@ -1443,7 +1433,14 @@ const Simulation = () => {
       {/* THE ULTIMATE 2D TOS OPERATIONS CONSOLE */}
       {!isAutoFollow && (
         <>
-          <div className="tos-ops-console">
+          <div
+            className="tos-ops-console"
+            style={{
+              bottom: '22px',
+              left: '20px',
+              margin: 0
+            }}
+          >
             <div className="tos-ops-header" onClick={() => setIsTosConsoleExpanded(!isTosConsoleExpanded)} style={{ cursor: 'pointer' }}>
               <span>DAVAO PORT TOS <span className="sub">• CORE OPERATIONS CONSOLE</span></span>
               <ChevronDown size={14} style={{ transform: isTosConsoleExpanded ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.2s ease', color: 'var(--accent-blue)' }} />
@@ -1470,7 +1467,8 @@ const Simulation = () => {
                 <span className="label">TIME:</span>
                 <span className="value" style={{ color: '#38bdf8' }}>{missionTime}</span>
               </div>
-              <div className="metric">
+              {/* Reputation metric hidden */}
+              <div className="metric" style={{ display: 'none' }}>
                 <span className="label">REP:</span>
                 <span className="value blue">{resources.reputation}</span>
               </div>
@@ -1676,181 +1674,7 @@ const Simulation = () => {
         </div>
       )}
 
-      {/* 🎓 INSTRUCTOR VESSEL ASSESSMENT SIMULATOR */}
-      {instructorEvalScenario && (
-        <VesselAssessmentSim
-          scenario={instructorEvalScenario}
-          username={userId}
-          onExit={() => setInstructorEvalScenario(null)}
-        />
-      )}
-
-      {/* TACTICAL SCENARIO DISPATCH CENTER */}
-      {isDispatchPopoverOpen && (() => {
-        const availableScenarios = scenariosList.length > 0
-          ? scenariosList
-          : activeScenario
-          ? [{ ...activeScenario, id: activeScenario.id || 'SCN-1', status: 'new' }]
-          : [];
-        const selectedScenario =
-          availableScenarios.find((s) => s.id === selectedScenarioId) || availableScenarios[0] || null;
-
-        const resolveWeatherLabel = (weatherVal) => {
-          if (weatherVal === 'Cyclone Imminent' || weatherVal === 'Storm') return 'Cyclone';
-          if (weatherVal === 'Deteriorating' || weatherVal === 'Rough') return 'Rough';
-          return 'Calm';
-        };
-
-        return (
-          <div ref={dispatchPopoverRef} className="sim-dispatch-popover">
-            <div className="tdc-header">
-              <div className="tdc-title-wrapper">
-                <span className="tdc-signal-icon">
-                  <Radio size={18} />
-                </span>
-                <h2>TACTICAL DISPATCH CENTER</h2>
-              </div>
-              <button
-                className="tdc-close-btn"
-                type="button"
-                onClick={() => setIsDispatchPopoverOpen(false)}
-                aria-label="Close Tactical Dispatch Center"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            {availableScenarios.length === 0 ? (
-              <div style={{ padding: '40px 28px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', flex: 1, textAlign: 'center', gap: '12px' }}>
-                <Bell color="#94a3b8" size={28} />
-                <h3 style={{ margin: 0, color: '#94a3b8', fontSize: '14px', fontFamily: 'var(--font-mono)' }}>
-                  STANDBY • NO DISPATCH
-                </h3>
-                <p style={{ margin: 0, color: '#cbd5e1', fontSize: '13px', maxWidth: '420px', lineHeight: 1.5 }}>
-                  No tactical assessment scenario is currently deployed. Standing by for mission dispatch from the Instructor Portal.
-                </p>
-                <button
-                  className="tdc-btn secondary"
-                  type="button"
-                  onClick={() => setIsDispatchPopoverOpen(false)}
-                  style={{ marginTop: '8px' }}
-                >
-                  Dismiss <X size={14} />
-                </button>
-              </div>
-            ) : (
-              <div className="tdc-workspace">
-                {/* LEFT PANE: ACTIVE ASSESSMENTS */}
-                <div className="tdc-assessments-panel">
-                  <span className="tdc-panel-label">ACTIVE ASSESSMENTS ({availableScenarios.length})</span>
-                  <div className="tdc-assessments-list">
-                    {availableScenarios.map((scenario) => {
-                      const isSelected = selectedScenario?.id === scenario.id;
-                      const statusKey = (scenario.status || 'new').toLowerCase();
-                      return (
-                        <button
-                          key={scenario.id}
-                          type="button"
-                          className={`tdc-assessment-card status-${statusKey} ${isSelected ? 'active' : ''}`}
-                          onClick={() => setSelectedScenarioId(scenario.id)}
-                        >
-                          <div className="tdc-card-header">
-                            <h4 className="tdc-card-title">{scenario.name}</h4>
-                            <span className={`tdc-status-badge ${statusKey}`}>
-                              {statusKey === 'completed' ? 'COMPLETED' : statusKey === 'ongoing' ? 'ONGOING' : 'NEW'}
-                            </span>
-                          </div>
-                          <span className="tdc-card-meta">
-                            {resolveWeatherLabel(scenario.configuration?.weather)} • {scenario.configuration?.time_limit_minutes || 6} min
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* RIGHT PANE: SELECTED ASSESSMENT DETAILS */}
-                <div className="tdc-details-panel">
-                  {selectedScenario && (
-                    <>
-                      <div className="tdc-detail-card">
-                        <div className="tdc-detail-header">
-                          <h3>{selectedScenario.name}</h3>
-                        </div>
-
-                        <div className="tdc-detail-scroller">
-                          <div className="tdc-section">
-                            <span className="tdc-section-title">OBJECTIVES</span>
-                            <ul className="tdc-objectives-list">
-                              <li>Manual 3D Bridge Helm Navigation</li>
-                              <li>Min Hull Health: {selectedScenario.configuration?.minimum_hull_health || 80}%</li>
-                              <li>Max Entry Speed: {selectedScenario.configuration?.max_breakwater_speed || 8} KTS</li>
-                            </ul>
-                          </div>
-
-                          <div className="tdc-section">
-                            <span className="tdc-section-title">PARAMETERS</span>
-                            <div className="tdc-params-grid">
-                              <div className="tdc-param-item">
-                                <span className="value">{resolveWeatherLabel(selectedScenario.configuration?.weather)}</span>
-                                <span className="label">Hazard</span>
-                              </div>
-                              <div className="tdc-param-item">
-                                <span className="value">{selectedScenario.configuration?.time_limit_minutes || 6}</span>
-                                <span className="label">Minutes</span>
-                              </div>
-                              <div className="tdc-param-item">
-                                <span className="value">{selectedScenario.configuration?.questions?.length || 1}</span>
-                                <span className="label">Checkpoints</span>
-                              </div>
-                              <div className="tdc-param-item">
-                                <span className="value">Instructor:</span>
-                                <span className="label">{selectedScenario.configuration?.instructor || 'Assigned'}</span>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="tdc-footer-actions">
-                        <div className="tdc-button-group">
-                          <button
-                            type="button"
-                            className="tdc-btn primary"
-                            onClick={() => {
-                              setScenariosList((prev) =>
-                                prev.map((item) =>
-                                  item.id === selectedScenario.id && item.status === 'new'
-                                    ? { ...item, status: 'ongoing' }
-                                    : item
-                                )
-                              );
-                              setIsDispatchPopoverOpen(false);
-                              setInstructorEvalScenario(selectedScenario);
-                            }}
-                          >
-                            ENTER EVALUATION MODE <Compass size={15} />
-                          </button>
-                          <button
-                            className="tdc-btn secondary"
-                            type="button"
-                            onClick={() => setIsDispatchPopoverOpen(false)}
-                          >
-                            Dismiss <X size={14} />
-                          </button>
-                        </div>
-                        <span className="tdc-sync-tag">
-                          <span className="tdc-sync-dot"></span> Multiplayer Sync: Active
-                        </span>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        );
-      })()}
+      
 
       {/* 🚛 3D INLAND TRUCK SIMULATOR (Warehouse -> Port Terminal) */}
       {truckSimEvent && (() => {
@@ -1940,7 +1764,7 @@ const Simulation = () => {
               activeBatch.forEach((s) => changeShipSpeed(s.id, 1));
               setPortFlowEvent(null);
             }}
-            onComplete={(result) => {
+            onComplete={async (result) => {
               const completedBatch = result.shipmentBatch || activeBatch;
               const rootShip = completedBatch[0];
               setPortFlowEvent(null);
@@ -1949,6 +1773,60 @@ const Simulation = () => {
                 result.stowageSlot || 'BAY 04 • ROW 02 • TIER 82'
               ];
 
+              // 2D-Only Path: Approve stowage, commit berth release in DB first, and sail on the 2D map
+              if (result.launch3D === false) {
+                const updatedMap = {};
+                const masterDuration = rootShip.duration;
+                const masterStartTime = rootShip.startTime;
+                const rootWps = rootShip.waypoints || [];
+                const rootTotalSegs = Math.max(rootWps.length - 1, 1);
+                const rootPortIdx = rootWps.findIndex(
+                  wp => Math.abs(wp[0] - 7.2808) < 0.02 && Math.abs(wp[1] - 125.7811) < 0.02
+                );
+                const seaStartProgress = rootPortIdx > 0 ? (rootPortIdx / rootTotalSegs) + 0.002 : 0.31;
+                const targetElapsed = masterDuration * seaStartProgress;
+                const masterOffset = targetElapsed - (Date.now() - masterStartTime);
+
+                completedBatch.forEach((bShip) => {
+                  localStorage.setItem(`offset_${bShip.id}`, masterOffset.toString());
+                  localStorage.setItem(`wharf_stage_${bShip.id}`, 'OCEAN_TRANSIT');
+                  localStorage.setItem(`wharf_cleared_${bShip.id}`, 'true');
+                  localStorage.setItem(`speed_${bShip.id}`, '1');
+                  localStorage.removeItem(`wharf_portflow3_step_${bShip.id}`);
+                  localStorage.removeItem(`wharf_portflow3_done_${bShip.id}`);
+                  updatedMap[bShip.id] = {
+                    ...bShip,
+                    status: 'Outbound',
+                    duration: masterDuration,
+                    startTime: masterStartTime,
+                    timeOffset: masterOffset,
+                    currentSpeed: 1
+                  };
+                });
+
+                setActiveExports((prev) =>
+                  prev.map((s) => (updatedMap[s.id] ? updatedMap[s.id] : s))
+                );
+
+                try {
+                  await fetch(`${API_BASE}/ticketing/${rootShip.rawId}/release_berth?release_batch=true`, {
+                    method: 'POST'
+                  });
+                } catch (err) {
+                  console.error('Berth release failed:', err);
+                }
+
+                await fetchTerminalQueue();
+                await fetchGameState();
+
+                addTerminalLog(
+                  `> STOWAGE APPROVED (2D): Batch (${completedBatch.map((s) => s.id).join(', ')}) cleared Berth 02 and sailed for ${rootShip.destination}.`,
+                  'highlight'
+                );
+                return;
+              }
+
+              // 3D Path: Proceed to Quayside STS Gantry Crane Loading
               completedBatch.forEach((bShip, idx) => {
                 localStorage.setItem(`wharf_stage_${bShip.id}`, 'QUAYSIDE_CRANE');
                 localStorage.setItem(`wharf_stowage_${bShip.id}`, slots[idx] || slots[0]);
@@ -2008,6 +1886,7 @@ const Simulation = () => {
               craneBatch.forEach((bShip) => {
                 localStorage.setItem(`offset_${bShip.id}`, masterOffset.toString());
                 localStorage.setItem(`wharf_stage_${bShip.id}`, 'OCEAN_TRANSIT');
+                localStorage.setItem(`wharf_cleared_${bShip.id}`, 'true');
                 localStorage.setItem(`speed_${bShip.id}`, '1');
 
                 updatedMap[bShip.id] = {
@@ -2037,10 +1916,9 @@ const Simulation = () => {
                 fetch(`${API_BASE}/ticketing/${bShip.rawId}/release_berth`, { method: 'POST' });
               });
 
-              // Launch 3D Ocean Vessel Stage anchored to the Root (#1) vessel with full batch attached
+              // Launch 3D Ocean Vessel Practice Stage anchored to the Root (#1) vessel with full batch attached
               const updatedRoot = updatedMap[rootShip.id] || rootShip;
               const fullBatch = craneBatch.map(s => updatedMap[s.id] || s);
-              setUseLegacyQuiz(false);
               setAssessmentConfig({
                 event: updatedRoot,
                 batch: fullBatch,
@@ -2052,94 +1930,142 @@ const Simulation = () => {
         );
       })()}
 
-      {/* 🧠 3D HELM SIMULATOR (With Non-Destructive Toggle to Legacy Quiz) */}
-      
-      {assessmentConfig && (() => {
-        const activeShip = assessmentConfig.event;
-        return useLegacyQuiz ? (
-          <AssessmentModal 
-            mode={assessmentConfig.type} 
-            cargo={activeShip.cargo}
-            initialHealth={assessmentConfig.health}
-            onComplete={(result) => processAssessmentResult(activeShip, assessmentConfig.type, result)}
-          />
-        ) : (
-          <VesselHelm3D
-            mode={assessmentConfig.type}
-            weatherState={globalWeather}
-            destination={assessmentConfig.event.destination}
-            departureTime={assessmentConfig.event.startTime}
-            totalDurationMs={assessmentConfig.event.duration}
-            timeOffset={assessmentConfig.event.timeOffset || 0}
-            cargo={assessmentConfig.event.cargo}
-            category={assessmentConfig.event.category}
-            weightKg={assessmentConfig.event.weightKg}
-            teuCount={assessmentConfig.event.teu_count}
-            batch={assessmentConfig.batch}
-            initialHealth={assessmentConfig.health}
-            onComplete={(result) => {
-              if (assessmentConfig.type === 'REROUTE') {
-                processAssessmentResult(assessmentConfig.event, assessmentConfig.type, result);
-                return;
+      {/* 🧭 3D HANDS-ON SHIP BRIDGE PRACTICE SIMULATOR */}
+      {assessmentConfig && (
+        <VesselHelm3D
+          mode={assessmentConfig.type}
+          weatherState={globalWeather}
+          destination={assessmentConfig.event.destination}
+          departureTime={assessmentConfig.event.startTime}
+          totalDurationMs={assessmentConfig.event.duration}
+          timeOffset={assessmentConfig.event.timeOffset || 0}
+          cargo={assessmentConfig.event.cargo}
+          category={assessmentConfig.event.category}
+          weightKg={assessmentConfig.event.weightKg}
+          teuCount={assessmentConfig.event.teu_count}
+          batch={assessmentConfig.batch}
+          initialHealth={assessmentConfig.health}
+          onComplete={async (result) => {
+            const activeShip = assessmentConfig.event;
+            const nav = calculateNavigation(activeShip);
+            const shipPersonalTime = Date.now() + (activeShip.timeOffset || 0);
+            const prog = Math.min(Math.max(0, (shipPersonalTime - activeShip.startTime) / activeShip.duration), 0.99);
+
+            // 1. Critical Rock/Reef Grounding in 3D Helm -> Sync Failed to 2D Map
+            if (result?.outcome === 'GROUNDING') {
+              setAssessmentConfig(null);
+              changeShipSpeed(activeShip.id, 0);
+              await fetch(`${API_BASE}/ticketing/${activeShip.rawId}/tactical_decision`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'GROUNDING', lat: nav.pos[0], lng: nav.pos[1], progress: prog })
+              });
+              addTerminalLog(`> CRITICAL GROUNDING: ${activeShip.id} suffered hull breach in 3D Helm. Contract Failed.`, 'warning');
+              setNotification({
+                title: 'CRITICAL HULL BREACH — VESSEL GROUNDED',
+                message: `${activeShip.id} struck a reef/shoal in 3D Helm. Voyage marked Failed.`,
+                type: 'error'
+              });
+              await fetchGameState();
+              return;
+            }
+
+            // 2. Drifting Timber Log Collision -> Divert to Nearest A* Safe Port + Start 02:00 Repair Countdown
+            if (result?.outcome === 'TIMBER_DAMAGE') {
+              setAssessmentConfig(null);
+              const res = await fetch(`${API_BASE}/ticketing/${activeShip.rawId}/tactical_decision`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  action: 'SAFE_PORT',
+                  lat: nav.pos[0],
+                  lng: nav.pos[1],
+                  progress: prog,
+                  elapsed_sim_ms: Math.max(0, shipPersonalTime - activeShip.startTime)
+                })
+              });
+              if (res.ok) {
+                const divData = await res.json();
+                if (divData.abandoned_waypoints?.length > 1) {
+                  localStorage.setItem(`wharf_abandoned_${activeShip.id}`, JSON.stringify(divData.abandoned_waypoints));
+                }
+                if (divData.reset_offset) {
+                  localStorage.setItem(`offset_${activeShip.id}`, '0');
+                  localStorage.setItem(`wharf_cleared_${activeShip.id}`, 'true');
+                  localStorage.setItem(`wharf_stage_${activeShip.id}`, 'OCEAN_TRANSIT');
+                }
+                const deadlineMs = Date.now() + (result.repairSeconds || 120) * 1000;
+                setEmergencyDeadlines(prev => ({ ...prev, [activeShip.id]: deadlineMs }));
+                changeShipSpeed(activeShip.id, 1);
+                addTerminalLog(
+                  `> EMERGENCY DIVERSION (02:00): ${activeShip.id} damaged by drifting logs — A* routed to ${divData.safe_port} (${divData.distance_nm} NM).`,
+                  'warning'
+                );
+                await fetchGameState();
               }
+              return;
+            }
 
-              const activeShip = assessmentConfig.event;
-              const finalBatch = assessmentConfig.batch || [activeShip];
-              const finalHealthVal = result?.finalHealth ?? assessmentConfig.health ?? 100;
-              setAssessmentConfig(null);
+            if (assessmentConfig.type === 'REROUTE') {
+              processAssessmentResult(assessmentConfig.event, assessmentConfig.type, result);
+              return;
+            }
 
-              // 🔥 OBJECTIVE 2: Unified Batch Arrival & Discharge
-              const updatedMap = {};
-              
-              finalBatch.forEach(bShip => {
-                const targetElapsed = bShip.duration;
-                const newOffset = targetElapsed - (Date.now() - bShip.startTime);
-                localStorage.setItem(`offset_${bShip.id}`, newOffset.toString());
+            const finalBatch = assessmentConfig.batch || [activeShip];
+            const finalHealthVal = result?.finalHealth ?? assessmentConfig.health ?? 100;
+            setAssessmentConfig(null);
 
-                const shipKey = bShip.id;
-                [
-                  `wharf_stage_${shipKey}`,
-                  `wharf_stowage_${shipKey}`,
-                  `wharf_portflow_step_${shipKey}`,
-                  `wharf_portflow_done_${shipKey}`,
-                  `wharf_truck_${shipKey}_x`,
-                  `wharf_truck_${shipKey}_z`,
-                  `wharf_truck_${shipKey}_wp`,
-                  `wharf_truck_${shipKey}_laps`,
-                  `wharf_truck_${shipKey}_cab_hdg`,
-                  `wharf_truck_${shipKey}_trl_hdg`
-                ].forEach((k) => localStorage.removeItem(k));
+            // Unified Batch Arrival & Discharge
+            const updatedMap = {};
+            
+            finalBatch.forEach(bShip => {
+              const targetElapsed = bShip.duration;
+              const newOffset = targetElapsed - (Date.now() - bShip.startTime);
+              localStorage.setItem(`offset_${bShip.id}`, newOffset.toString());
 
-                updatedMap[bShip.id] = {
-                  ...bShip,
-                  timeOffset: newOffset,
-                  cargoHealth: finalHealthVal
-                };
-              });
+              const shipKey = bShip.id;
+              [
+                `wharf_stage_${shipKey}`,
+                `wharf_cleared_${shipKey}`,
+                `wharf_stowage_${shipKey}`,
+                `wharf_portflow_step_${shipKey}`,
+                `wharf_portflow_done_${shipKey}`,
+                `wharf_truck_${shipKey}_x`,
+                `wharf_truck_${shipKey}_z`,
+                `wharf_truck_${shipKey}_wp`,
+                `wharf_truck_${shipKey}_laps`,
+                `wharf_truck_${shipKey}_cab_hdg`,
+                `wharf_truck_${shipKey}_trl_hdg`
+              ].forEach((k) => localStorage.removeItem(k));
 
-              setActiveExports((prev) =>
-                prev.map((s) => (updatedMap[s.id] ? updatedMap[s.id] : s))
-              );
+              updatedMap[bShip.id] = {
+                ...bShip,
+                timeOffset: newOffset,
+                cargoHealth: finalHealthVal
+              };
+            });
 
-              const batchIds = finalBatch.map(s => s.id).join(', ');
-              addTerminalLog(
-                `> ARRIVAL: MV Wharf-Alpha berthed at ${activeShip.destination}. Discharged batch (${batchIds}) successfully.`,
-                'highlight'
-              );
+            setActiveExports((prev) =>
+              prev.map((s) => (updatedMap[s.id] ? updatedMap[s.id] : s))
+            );
 
-              // Directly record delivery in database and update reputation for the ENTIRE batch
-              finalBatch.forEach(bShip => {
-                handleShipArrival(updatedMap[bShip.id] || bShip);
-              });
-            }}
-            onSwitchToQuiz={() => setUseLegacyQuiz(true)}
-            onExit={() => {
-              changeShipSpeed(assessmentConfig.event.id, 1);
-              setAssessmentConfig(null);
-            }}
-          />
-        );
-      })()}
+            const batchIds = finalBatch.map(s => s.id).join(', ');
+            addTerminalLog(
+              `> ARRIVAL: MV Wharf-Alpha berthed at ${activeShip.destination}. Discharged batch (${batchIds}) successfully.`,
+              'highlight'
+            );
+
+            // Directly record delivery in database for the ENTIRE batch
+            finalBatch.forEach(bShip => {
+              handleShipArrival(updatedMap[bShip.id] || bShip);
+            });
+          }}
+          onExit={() => {
+            changeShipSpeed(assessmentConfig.event.id, 1);
+            setAssessmentConfig(null);
+          }}
+        />
+      )}
 
       {/* 📊 PHASE D DEBRIEF TEMPORARILY DISABLED (Pending team consensus)
       {debriefEvent && (
@@ -2155,6 +2081,267 @@ const Simulation = () => {
       */}
   
       {/* Mayday Modal Decommissioned — Handled via Autonomous Weather & Telematics */}
+
+      {/* 🧭 UNIFIED 2D TACTICAL HAZARD DECISION MODAL (100-SEC PULSING ALERT) */}
+      {tacticalHazardEvent && (() => {
+        const hShip = tacticalHazardEvent.ship;
+        const isCyclone = tacticalHazardEvent.weatherState === 'CYCLONE IMMINENT';
+        const isTickBright = tacticalSecondsLeft % 2 === 1;
+        const isUrgent = tacticalSecondsLeft <= 15;
+        const accentRgb = isCyclone || isUrgent ? '239, 68, 68' : '245, 158, 11';
+        const accentHex = isCyclone || isUrgent ? '#ef4444' : '#f59e0b';
+
+        const minsStr = String(Math.floor(tacticalSecondsLeft / 60)).padStart(2, '0');
+        const secsStr = String(tacticalSecondsLeft % 60).padStart(2, '0');
+
+        const execute2DTacticalChoice = async (choiceAction) => {
+          const shipPersonalTime = Date.now() + (hShip.timeOffset || 0);
+          const res = await fetch(`${API_BASE}/ticketing/${hShip.rawId}/tactical_decision`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: choiceAction,
+              lat: tacticalHazardEvent.lat,
+              lng: tacticalHazardEvent.lng,
+              progress: tacticalHazardEvent.progress,
+              weather_state: tacticalHazardEvent.weatherState,
+              elapsed_sim_ms: Math.max(0, shipPersonalTime - hShip.startTime)
+            })
+          });
+          setTacticalHazardEvent(null);
+          if (!res.ok) return;
+          const out = await res.json();
+
+          if (out.abandoned_waypoints?.length > 1) {
+            localStorage.setItem(`wharf_abandoned_${hShip.id}`, JSON.stringify(out.abandoned_waypoints));
+          }
+          if (out.reset_offset) {
+            localStorage.setItem(`offset_${hShip.id}`, '0');
+            localStorage.setItem(`wharf_cleared_${hShip.id}`, 'true');
+            localStorage.setItem(`wharf_stage_${hShip.id}`, 'OCEAN_TRANSIT');
+          }
+
+          if (out.status === 'Failed') {
+            changeShipSpeed(hShip.id, 0);
+            addTerminalLog(`> VESSEL LOST: ${hShip.id} pushed into ${tacticalHazardEvent.weatherState}.`, 'warning');
+            setNotification({ title: 'VESSEL LOST IN CYCLONE', message: out.reason, type: 'error' });
+          } else {
+            changeShipSpeed(hShip.id, 1);
+            if (choiceAction === 'PUSH') {
+              addTerminalLog(`> WEATHER SPEED-LOSS: ${hShip.id} pushed through squall (+${out.delay_hours}h ETA delay).`, 'warning');
+              setNotification({
+                title: 'PUSH THROUGH EXECUTED',
+                message: `Heavy-weather speed-loss applied (+${out.delay_hours}h added to ETA).`,
+                type: 'warning'
+              });
+            } else if (choiceAction === 'REROUTE') {
+              addTerminalLog(`> SAFE BYPASS ACTIVE: ${hShip.id} re-routed around storm to ${hShip.destination} (${out.distance_nm} NM remaining).`, 'highlight');
+              setNotification({
+                title: 'RE-ROUTED AROUND STORM',
+                message: `Bypassed storm front toward ${hShip.destination} (${out.distance_nm} NM remaining).`,
+                type: 'success'
+              });
+            } else if (choiceAction === 'SAFE_PORT') {
+              addTerminalLog(`> SAFE PORT DIVERSION: ${hShip.id} diverted to ${out.safe_port} (${out.distance_nm} NM).`, 'warning');
+              setNotification({
+                title: 'DIVERTING TO NEAREST SAFE PORT',
+                message: `Course set for nearest safe harbor: ${out.safe_port} (${out.distance_nm} NM).`,
+                type: 'warning'
+              });
+            }
+          }
+          await fetchGameState();
+        };
+
+        // Auto-resolve safely if the 100-second countdown reaches 00:00
+        if (tacticalSecondsLeft === 0) {
+          setTimeout(() => {
+            execute2DTacticalChoice(isCyclone ? 'SAFE_PORT' : 'PUSH');
+          }, 0);
+        }
+
+        return (
+          <div className="modal-overlay" style={{ zIndex: 10002, backdropFilter: 'blur(6px)' }}>
+            <div
+              className="chaos-modal"
+              style={{
+                maxWidth: 640,
+                width: '92%',
+                background: 'rgba(11, 17, 32, 0.96)',
+                border: `2px solid rgba(${accentRgb}, ${isTickBright ? 0.95 : 0.42})`,
+                boxShadow: isTickBright
+                  ? `0 0 38px rgba(${accentRgb}, 0.55), inset 0 0 18px rgba(${accentRgb}, 0.16), 0 24px 60px rgba(0, 0, 0, 0.85)`
+                  : `0 0 14px rgba(${accentRgb}, 0.2), 0 24px 60px rgba(0, 0, 0, 0.85)`,
+                transition: 'border-color 0.45s ease, box-shadow 0.45s ease',
+                padding: '26px 28px',
+                borderRadius: 16
+              }}
+            >
+              {/* Header + Integrated 100-Second Countdown Badge */}
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'flex-start',
+                  gap: 16,
+                  marginBottom: 14
+                }}
+              >
+                <div style={{ textAlign: 'left' }}>
+                  <div
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: 18,
+                      fontWeight: 800,
+                      letterSpacing: '0.04em',
+                      color: accentHex
+                    }}
+                  >
+                    <AlertTriangle size={20} />
+                    <span>CRISIS INTERCEPT: {tacticalHazardEvent.weatherState}</span>
+                  </div>
+                </div>
+
+                {/* 100-Second Digital Countdown Pill */}
+                <div
+                  style={{
+                    flexShrink: 0,
+                    padding: '6px 12px',
+                    borderRadius: 10,
+                    background: `rgba(${accentRgb}, ${isTickBright ? 0.22 : 0.1})`,
+                    border: `1px solid rgba(${accentRgb}, ${isTickBright ? 0.85 : 0.4})`,
+                    transition: 'all 0.45s ease',
+                    textAlign: 'right'
+                  }}
+                >
+                  <div
+                    style={{
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: 20,
+                      fontWeight: 800,
+                      lineHeight: 1.1,
+                      color: accentHex
+                    }}
+                  >
+                    {minsStr}:{secsStr}
+                  </div>
+                  <div
+                    style={{
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: 9,
+                      letterSpacing: '0.06em',
+                      color: '#cbd5e1',
+                      marginTop: 2
+                    }}
+                  >
+                    AUTO-RESOLVES
+                  </div>
+                </div>
+              </div>
+
+              {/* Vessel Telemetry Banner */}
+              <div
+                style={{
+                  background: 'rgba(15, 23, 42, 0.85)',
+                  border: '1px solid rgba(148, 163, 184, 0.2)',
+                  borderRadius: 10,
+                  padding: '10px 14px',
+                  marginBottom: 16,
+                  textAlign: 'left',
+                  fontSize: 12.5,
+                  color: '#cbd5e1',
+                  lineHeight: 1.5
+                }}
+              >
+                <div>
+                  Vessel: <strong style={{ color: '#ffffff' }}>{hShip.id} ({hShip.cargo})</strong> &bull; Position:{' '}
+                  <code style={{ color: '#38bdf8', fontFamily: 'var(--font-mono)' }}>
+                    [{tacticalHazardEvent.lat.toFixed(3)}, {tacticalHazardEvent.lng.toFixed(3)}]
+                  </code>
+                </div>
+                <div>
+                  Destination: <strong style={{ color: '#ffffff' }}>{hShip.destination}</strong> &bull; Choose an emergency maneuver:
+                </div>
+              </div>
+
+              {/* 3 Plain-English Decision Cards */}
+              <div className="chaos-actions" style={{ flexDirection: 'column', gap: 10 }}>
+                {/* Option 1: Push Through */}
+                <button
+                  type="button"
+                  className="btn-push"
+                  style={{
+                    width: '100%',
+                    textAlign: 'left',
+                    padding: '14px 16px',
+                    borderRadius: 12,
+                    border: `1.5px solid ${isCyclone ? 'rgba(239, 68, 68, 0.7)' : 'rgba(245, 158, 11, 0.55)'}`,
+                    background: isCyclone ? 'rgba(239, 68, 68, 0.1)' : 'rgba(245, 158, 11, 0.08)'
+                  }}
+                  onClick={() => execute2DTacticalChoice('PUSH')}
+                >
+                  <div style={{ fontSize: 14, fontWeight: 800, color: '#ffffff', marginBottom: 4 }}>
+                    Option 1: PUSH THROUGH STORM
+                  </div>
+                  <div style={{ fontSize: 12, color: isCyclone ? '#fca5a5' : '#fde68a', lineHeight: 1.45 }}>
+                    {isCyclone
+                      ? '● EXTREME RISK (AI Hull Failure Prediction) — Feeder vessel cannot survive cyclone waves. Results in vessel & cargo loss.'
+                      : '● MODERATE DELAY — Stay on the current route through rough seas. Adds a +6 hour heavy-weather speed-loss delay to arrival.'}
+                  </div>
+                </button>
+
+                {/* Option 2: Re-Route Around Storm */}
+                <button
+                  type="button"
+                  className="btn-push info-btn"
+                  style={{
+                    width: '100%',
+                    textAlign: 'left',
+                    padding: '14px 16px',
+                    borderRadius: 12,
+                    border: '1.5px solid rgba(56, 189, 248, 0.75)',
+                    background: 'rgba(56, 189, 248, 0.12)'
+                  }}
+                  onClick={() => execute2DTacticalChoice('REROUTE')}
+                >
+                  <div style={{ fontSize: 14, fontWeight: 800, color: '#ffffff', marginBottom: 4 }}>
+                    Option 2: RE-ROUTE AROUND STORM
+                  </div>
+                  <div style={{ fontSize: 12, color: '#bae6fd', lineHeight: 1.45 }}>
+                    ● SAFE BYPASS (A* Pathfinding) — Chart an alternate corridor through sheltered waters to{' '}
+                    <strong style={{ color: '#ffffff' }}>{hShip.destination}</strong> and archive the storm-blocked track in gray.
+                  </div>
+                </button>
+
+                {/* Option 3: Take Shelter at Nearest Port */}
+                <button
+                  type="button"
+                  className="btn-push neutral-btn"
+                  style={{
+                    width: '100%',
+                    textAlign: 'left',
+                    padding: '14px 16px',
+                    borderRadius: 12,
+                    border: '1.5px solid rgba(250, 204, 21, 0.6)',
+                    background: 'rgba(250, 204, 21, 0.08)'
+                  }}
+                  onClick={() => execute2DTacticalChoice('SAFE_PORT')}
+                >
+                  <div style={{ fontSize: 14, fontWeight: 800, color: '#ffffff', marginBottom: 4 }}>
+                    Option 3: TAKE SHELTER AT NEAREST PORT
+                  </div>
+                  <div style={{ fontSize: 12, color: '#fef08a', lineHeight: 1.45 }}>
+                    ● EMERGENCY DIVERSION (Nearest Safe Harbor) — Divert immediately to the closest reachable refuge port to wait out the storm.
+                  </div>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 🧭 PHASE 2: THE TACTICAL RELAUNCH MODAL */}
       {relaunchEvent && (
@@ -2233,7 +2420,7 @@ const Simulation = () => {
                             key={ship.id} 
                             onClick={() => {
                               setSelectedTrackingId(ship.id);
-                              if (ship.status === 'Outbound') {
+                              if (['Outbound', 'Queued', 'Loading'].includes(ship.status)) {
                                 setIsAutoFollow(true);
                                 setManualPanToast(false);
                               }
@@ -2279,8 +2466,11 @@ const Simulation = () => {
                         setIsAutoFollow(nextState);
                         if (nextState) setManualPanToast(false);
                       }}
-                      disabled={trackedShip.status !== 'Outbound'}
-                      style={{ opacity: trackedShip.status !== 'Outbound' ? 0.5 : 1, cursor: trackedShip.status !== 'Outbound' ? 'not-allowed' : 'pointer' }}
+                      disabled={!['Outbound', 'Queued', 'Loading'].includes(trackedShip.status)}
+                      style={{
+                        opacity: !['Outbound', 'Queued', 'Loading'].includes(trackedShip.status) ? 0.5 : 1,
+                        cursor: !['Outbound', 'Queued', 'Loading'].includes(trackedShip.status) ? 'not-allowed' : 'pointer'
+                      }}
                     >
                       <span className={`nav-indicator-dot ${isAutoFollow ? 'dot-active' : ''}`} />
                       <span>{isAutoFollow ? 'AUTO: ON' : 'AUTO: OFF'}</span>
@@ -2778,10 +2968,33 @@ const Simulation = () => {
                 </div>
               </div>
 
+              {isFleetFull && (
+                <div
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: '8px',
+                    background: 'rgba(245, 158, 11, 0.12)',
+                    border: '1px solid rgba(245, 158, 11, 0.45)',
+                    color: '#fbbf24',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '10.5px',
+                    lineHeight: 1.4,
+                    textAlign: 'center'
+                  }}
+                >
+                  MAX DEPLOYMENT REACHED ({activeShipCount}/{MAX_ACTIVE_FLEET} ACTIVE CARGOS) — Complete or discharge an active shipment before booking another.
+                </div>
+              )}
+
               <button
                 type="submit"
                 className={`btn-launch-sim ${isFleetFull ? 'state-deployed' : ''}`}
                 disabled={isFleetFull || isVgmOverload}
+                style={{
+                  opacity: isFleetFull || isVgmOverload ? 0.48 : 1,
+                  cursor: isFleetFull || isVgmOverload ? 'not-allowed' : 'pointer',
+                  filter: isFleetFull ? 'grayscale(0.45)' : 'none'
+                }}
               >
                 {isFleetFull ? (
                   <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
@@ -2792,7 +3005,7 @@ const Simulation = () => {
                     <AlertTriangle size={14} /> VGM CRANE OVERLOAD (&gt;25t/TEU)
                   </span>
                 ) : (
-                  "Confirm Order"
+                  `Confirm Order (${activeShipCount}/${MAX_ACTIVE_FLEET})`
                 )}
               </button>
             </form>
@@ -2851,6 +3064,7 @@ const Simulation = () => {
             targetPos={trackedNav?.pos}
             isAutoFollow={isAutoFollow} 
             transportType={trackedNav?.phase.type}
+            shipStatus={trackedShip?.status}
             currentSpeed={trackedShip?.currentSpeed}
             isWarpFlying={isWarpFlying}
           />
@@ -2931,8 +3145,48 @@ const Simulation = () => {
               ? '#2ecc71'
               : '#38bdf8';
 
+            let altWaypoints = [];
+            let abandonedWaypoints = [];
+            try {
+              const savedAstar = JSON.parse(localStorage.getItem(`wharf_astar_${exp.id}`) || 'null');
+              if (savedAstar?.alternate_waypoints?.length > 1) {
+                altWaypoints = savedAstar.alternate_waypoints;
+              }
+              const savedAbandoned = JSON.parse(localStorage.getItem(`wharf_abandoned_${exp.id}`) || 'null');
+              if (Array.isArray(savedAbandoned) && savedAbandoned.length > 1) {
+                abandonedWaypoints = savedAbandoned;
+              }
+            } catch {}
+
+            const isEmergencyDivert = Boolean(emergencyDeadlines[exp.id]);
+            const seaPolylineColor = isEmergencyDivert ? '#f59e0b' : isCustomsStage ? '#facc15' : '#38bdf8';
+
             return (
               <React.Fragment key={exp.id}>
+                {altWaypoints.length > 1 && isActiveRoute && exp.commander === userId && (
+                  <Polyline
+                    positions={altWaypoints}
+                    pathOptions={{
+                      color: '#64748b',
+                      dashArray: '4, 10',
+                      weight: 1.8,
+                      opacity: 0.45
+                    }}
+                  />
+                )}
+
+                {abandonedWaypoints.length > 1 && isActiveRoute && (
+                  <Polyline
+                    positions={abandonedWaypoints}
+                    pathOptions={{
+                      color: '#64748b',
+                      dashArray: '5, 9',
+                      weight: 2.0,
+                      opacity: 0.45
+                    }}
+                  />
+                )}
+
                 {displayWaypoints.length > 0 && isActiveRoute && (
                   epzSplitIdx > 0 ? (
                     <>
@@ -2948,10 +3202,10 @@ const Simulation = () => {
                       <Polyline
                         positions={seaWaypoints}
                         pathOptions={{
-                          color: isCustomsStage ? '#facc15' : '#38bdf8',
+                          color: seaPolylineColor,
                           dashArray: isCustomsStage ? '4, 10' : '6, 10',
-                          weight: isCustomsStage ? 2 : 2.5,
-                          opacity: isCustomsStage ? 0.45 : 0.8
+                          weight: isEmergencyDivert ? 3.2 : isCustomsStage ? 2 : 2.5,
+                          opacity: isCustomsStage ? 0.45 : 0.9
                         }}
                       />
                     </>
@@ -3009,14 +3263,16 @@ const Simulation = () => {
                            <p style={{ color: '#ef4444', fontWeight: 'bold', textAlign: 'center' }}>CONTRACT TERMINATED</p>
                         ) : (
                            <>
-                              <div style={{ marginBottom: '12px', borderBottom: '1px solid var(--border-color)', paddingBottom: '12px' }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#aaa', textTransform: 'uppercase', marginBottom: '4px' }}>
-                                  <span>Goods Health</span><span style={{ fontFamily: 'var(--font-mono)' }}>{nav.health}%</span>
-                                </div>
-                                <div style={{ width: '100%', height: '6px', background: '#333', borderRadius: '3px', overflow: 'hidden' }}>
-                                  <div style={{ width: `${nav.health}%`, height: '100%', background: nav.health < 70 ? '#ef4444' : 'var(--accent-blue)', transition: 'width 0.3s' }}></div>
-                                </div>
-                              </div>
+                              {(() => {
+                                const { etaText, remainingText, isArrived } = formatEtaAndRemaining(exp);
+                                return (
+                                  <div style={{ marginBottom: '12px', borderBottom: '1px solid var(--border-color)', paddingBottom: '10px', fontFamily: 'var(--font-mono)', fontSize: '11px', letterSpacing: '0.02em', color: '#94a3b8' }}>
+                                    <span>ETA: <strong style={{ color: '#4ade80', fontWeight: 600 }}>{etaText}</strong></span>
+                                    <span style={{ margin: '0 6px', color: '#64748b' }}>•</span>
+                                    <span>REMAINING: <strong style={{ color: isArrived ? '#4ade80' : '#38bdf8', fontWeight: 600 }}>{remainingText}</strong></span>
+                                  </div>
+                                );
+                              })()}
 
                               <div className="telemetry-grid">
                                 <div className="telemetry-box">
@@ -3059,14 +3315,16 @@ const Simulation = () => {
                 <span className={`badge ${trackedShip.status === 'Failed' || trackedShip.status === 'Sheltered' ? 'failed' : 'outbound'}`} style={{ marginTop: '2px' }}>{trackedShip.status}</span>
               </div>
               
-              <div style={{ marginBottom: '15px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#aaa', textTransform: 'uppercase', marginBottom: '6px' }}>
-                  <span>Goods Health</span><span style={{ fontFamily: 'var(--font-mono)' }}>{trackedNav.health}%</span>
-                </div>
-                <div style={{ width: '100%', height: '6px', background: '#333', borderRadius: '3px', overflow: 'hidden' }}>
-                  <div style={{ width: `${trackedNav.health}%`, height: '100%', background: trackedNav.health < 70 ? '#ef4444' : 'var(--accent-blue)', transition: 'width 0.3s' }}></div>
-                </div>
-              </div>
+              {(() => {
+                const { etaText, remainingText, isArrived } = formatEtaAndRemaining(trackedShip);
+                return (
+                  <div style={{ marginBottom: '14px', padding: '8px 10px', borderRadius: '6px', background: 'rgba(15, 23, 42, 0.72)', border: '1px solid rgba(148, 163, 184, 0.18)', fontFamily: 'var(--font-mono)', fontSize: '11px', color: '#94a3b8', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
+                    <span>ETA: <strong style={{ color: '#4ade80', fontWeight: 600 }}>{etaText}</strong></span>
+                    <span style={{ color: '#64748b' }}>•</span>
+                    <span>REMAINING: <strong style={{ color: isArrived ? '#4ade80' : '#38bdf8', fontWeight: 600 }}>{remainingText}</strong></span>
+                  </div>
+                );
+              })()}
 
               <div style={{ padding: '8px', borderRadius: '6px', marginBottom: '15px', border: '1px solid var(--border-color)', background: 'rgba(255, 255, 255, 0.02)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#888', textTransform: 'uppercase', marginBottom: '4px' }}>
@@ -3083,6 +3341,29 @@ const Simulation = () => {
                 </div>
               </div>
 
+              {(trackedShip.status === 'Queued' || trackedShip.status === 'Loading') && (
+                <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <button
+                    type="button"
+                    className="btn-launch-sim"
+                    style={{
+                      width: '100%',
+                      padding: '9px',
+                      fontSize: '11px',
+                      backgroundColor: trackedShip.status === 'Queued' ? 'var(--accent-warning)' : 'var(--accent-blue)',
+                      color: '#0b0f19',
+                      border: 'none',
+                      borderRadius: '6px',
+                      fontWeight: 'bold',
+                      cursor: 'pointer'
+                    }}
+                    onClick={() => launchManual3DHelm(trackedShip, trackedNav.health)}
+                  >
+                    {trackedShip.status === 'Queued' ? 'OPEN 3D CUSTOMS CLEARANCE' : 'LAUNCH 3D CRANE LOADING'}
+                  </button>
+                </div>
+              )}
+
               {trackedShip.status === 'Outbound' && (
                 <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
                   <div style={{ display: 'flex', justifyContent: 'center', gap: '8px' }}>
@@ -3096,6 +3377,29 @@ const Simulation = () => {
                       <Zap size={15} />
                     </button>
                   </div>
+
+                  {emergencyDeadlines[trackedShip.id] && (() => {
+                    const remSec = Math.max(0, Math.ceil((emergencyDeadlines[trackedShip.id] - consolidationNowMs) / 1000));
+                    const mm = String(Math.floor(remSec / 60)).padStart(2, '0');
+                    const ss = String(remSec % 60).padStart(2, '0');
+                    return (
+                      <div
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: '6px',
+                          background: 'rgba(239, 68, 68, 0.18)',
+                          border: '1px solid #ef4444',
+                          color: '#fca5a5',
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          textAlign: 'center'
+                        }}
+                      >
+                        EMERGENCY SAFE-PORT COUNTDOWN: {mm}:{ss}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>

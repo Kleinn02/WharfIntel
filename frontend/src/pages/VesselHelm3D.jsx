@@ -1,7 +1,6 @@
 // VesselHelm3D.jsx
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import ManualVesselSim from './ManualVesselSim';
 
 const CAMERA_MODES = [
   { id: 1, key: '1', label: 'CHASE' },
@@ -101,8 +100,19 @@ const VesselHelm3D = ({
   const [simSpeed, setSimSpeed] = useState(1); // 1x or 2x
   const simSpeedRef = useRef(1);
 
-  const [showManualTraining, setShowManualTraining] = useState(false);
-  const showManualTrainingRef = useRef(false);
+  const [hazardAlert, setHazardAlert] = useState(null); // { type: 'ROCK' | 'LOG', title, detail }
+  const [manualHelmActive, setManualHelmActive] = useState(false);
+  const manualHelmRef = useRef(false);
+  const autoDisengagedZoneRef = useRef(null);
+  const helmKeysRef = useRef({ a: false, d: false, w: false, s: false });
+
+  const setHelmControlMode = (isManual) => {
+    manualHelmRef.current = isManual;
+    setManualHelmActive(isManual);
+    if (!isManual) {
+      helmKeysRef.current = { a: false, d: false, w: false, s: false };
+    }
+  };
 
   const resolvedWeightKg = Number(weightKg) || 2500;
   const teuCount = Math.max(
@@ -549,13 +559,72 @@ const VesselHelm3D = ({
     }
 
     // ==========================================
-    // 5. CAMERA HOTKEYS ([1]-[4]) & RIGHT-CLICK FREE ORBIT CONTROLS
+    // 4B. EQUAL-ENVIRONMENT 3D NAVIGATIONAL HAZARDS (SHOAL ROCKS & DRIFTING TIMBER LOGS)
+    // ==========================================
+    const seaHazards = [];
+    const rockMat = new THREE.MeshLambertMaterial({ color: 0x475569, flatShading: true });
+    const foamRingMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.45 });
+    const logMat = new THREE.MeshLambertMaterial({ color: 0x78350f, flatShading: true });
+
+    // Reef / Shoal Rocks placed on outer channel flanks (punishes wide turns or off-course drift)
+    [
+      { id: 'ROCK-1', x: -38, z: -420, r: 11.5 },
+      { id: 'ROCK-2', x: 44, z: -860, r: 12.5 },
+      { id: 'ROCK-3', x: -42, z: -1320, r: 11.0 }
+    ].forEach((rk) => {
+      const rockGroup = new THREE.Group();
+      rockGroup.position.set(rk.x, 0, rk.z);
+      const rockMesh = new THREE.Mesh(new THREE.DodecahedronGeometry(rk.r, 1), rockMat);
+      rockMesh.scale.set(1.3, 0.75, 1.2);
+      rockMesh.position.y = 1.6;
+      rockGroup.add(rockMesh);
+
+      const surfRing = new THREE.Mesh(new THREE.RingGeometry(rk.r * 1.05, rk.r * 1.3, 24), foamRingMat);
+      surfRing.rotation.x = -Math.PI / 2;
+      surfRing.position.y = 0.22;
+      rockGroup.add(surfRing);
+
+      scene.add(rockGroup);
+      seaHazards.push({ id: rk.id, type: 'ROCK', mesh: rockGroup, radius: rk.r * 0.9, driftVx: 0 });
+    });
+
+    // Staggered Drifting Timber Logs crossing diagonally across the shipping lane
+    [
+      { id: 'LOG-1', x: 18, z: -310, len: 13, vx: -1.6 },
+      { id: 'LOG-2', x: -22, z: -720, len: 14, vx: 1.7 },
+      { id: 'LOG-3', x: 24, z: -1140, len: 13.5, vx: -1.5 }
+    ].forEach((lg, idx) => {
+      const logGroup = new THREE.Group();
+      logGroup.position.set(lg.x, 0.35, lg.z);
+      logGroup.rotation.z = Math.PI / 2;
+      logGroup.rotation.y = idx % 2 === 0 ? 0.36 : -0.34;
+      const logMesh = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.25, lg.len, 10), logMat);
+      logGroup.add(logMesh);
+      scene.add(logGroup);
+      seaHazards.push({ id: lg.id, type: 'LOG', mesh: logGroup, radius: 4.8, driftVx: lg.vx, phase: idx * 1.4 });
+    });
+
+    // ==========================================
+    // 5. CAMERA HOTKEYS ([1]-[4]), MANUAL HELM OVERRIDE & RIGHT-CLICK FREE ORBIT CONTROLS
     // ==========================================
     const onKeyDown = (e) => {
-      if (e.key === '1') switchCameraMode(1);
-      if (e.key === '2') switchCameraMode(2);
-      if (e.key === '3') switchCameraMode(3);
-      if (e.key === '4') switchCameraMode(4);
+      const k = e.key.toLowerCase();
+      if (k === '1') switchCameraMode(1);
+      if (k === '2') switchCameraMode(2);
+      if (k === '3') switchCameraMode(3);
+      if (k === '4') switchCameraMode(4);
+      if (k === 'a' || e.key === 'ArrowLeft') helmKeysRef.current.a = true;
+      if (k === 'd' || e.key === 'ArrowRight') helmKeysRef.current.d = true;
+      if (k === 'w' || e.key === 'ArrowUp') helmKeysRef.current.w = true;
+      if (k === 's' || e.key === 'ArrowDown') helmKeysRef.current.s = true;
+    };
+
+    const onKeyUp = (e) => {
+      const k = e.key.toLowerCase();
+      if (k === 'a' || e.key === 'ArrowLeft') helmKeysRef.current.a = false;
+      if (k === 'd' || e.key === 'ArrowRight') helmKeysRef.current.d = false;
+      if (k === 'w' || e.key === 'ArrowUp') helmKeysRef.current.w = false;
+      if (k === 's' || e.key === 'ArrowDown') helmKeysRef.current.s = false;
     };
 
     const onContextMenu = (e) => e.preventDefault();
@@ -674,12 +743,75 @@ const VesselHelm3D = ({
       s.waveAmp = THREE.MathUtils.lerp(s.waveAmp, targetWaveAmp, rawDt * 1.8);
       const waveAmp = s.waveAmp;
 
-      // Autonomous Commercial Feeder Speed (~15.2 Knots / 28.15 km/h)
-      const targetSpeedKmh = isCyclone ? 26.5 : isDeteriorating ? 27.4 : 28.15;
-      s.speedKmh = THREE.MathUtils.lerp(s.speedKmh, targetSpeedKmh, rawDt * 1.5);
+      // Pause motion if a 3D collision alert modal is active
+      if (hasCompletedRef.current) {
+        renderer.render(scene, camera);
+        return;
+      }
+
+      // Check proximity to upcoming hazard zone; automatically disengage Autohelm once per zone
+      const upcomingHazard = seaHazards.find((hz) => {
+        const dzAhead = playerGroup.position.z - hz.mesh.position.z;
+        const dxAbs = Math.abs(playerGroup.position.x - hz.mesh.position.x);
+        return dzAhead > -15 && dzAhead < 145 && dxAbs < 48;
+      });
+      if (upcomingHazard && autoDisengagedZoneRef.current !== upcomingHazard.id && !manualHelmRef.current) {
+        autoDisengagedZoneRef.current = upcomingHazard.id;
+        setHelmControlMode(true);
+      }
+
+      // Speed & Steering (Manual Helm when hazard field active, otherwise Autohelm)
+      const baseTargetKmh = isCyclone ? 25.5 : isDeteriorating ? 27.0 : 28.15;
+      if (manualHelmRef.current) {
+        if (helmKeysRef.current.w) s.speedKmh = Math.min(34, s.speedKmh + 14 * dt);
+        else if (helmKeysRef.current.s) s.speedKmh = Math.max(6, s.speedKmh - 18 * dt);
+        else s.speedKmh = THREE.MathUtils.lerp(s.speedKmh, baseTargetKmh * 0.85, rawDt * 1.2);
+
+        if (helmKeysRef.current.a) s.rudderAngle = Math.min(30, s.rudderAngle + 42 * dt);
+        else if (helmKeysRef.current.d) s.rudderAngle = Math.max(-30, s.rudderAngle - 42 * dt);
+        else s.rudderAngle *= Math.pow(0.18, dt);
+      } else {
+        s.speedKmh = THREE.MathUtils.lerp(s.speedKmh, baseTargetKmh, rawDt * 1.5);
+        s.rudderAngle *= Math.pow(0.12, dt);
+      }
+
+      s.headingRad += (s.rudderAngle / 30) * 0.62 * dt;
+      s.compassHeadingDeg = (((36 - Math.round(THREE.MathUtils.radToDeg(s.headingRad))) % 360) + 360) % 360;
 
       const forwardStep = s.speedKmh * 0.62 * dt;
-      playerGroup.position.z -= forwardStep;
+      playerGroup.position.x += -Math.sin(s.headingRad) * forwardStep;
+      playerGroup.position.z += -Math.cos(s.headingRad) * forwardStep;
+      playerGroup.rotation.y = s.headingRad;
+
+      // Animate drifting logs and test deterministic bounding-circle collisions
+      for (const hz of seaHazards) {
+        if (hz.type === 'LOG') {
+          hz.mesh.position.x += hz.driftVx * dt;
+          hz.mesh.position.y = evaluateOceanSurfaceY(hz.mesh.position.x, hz.mesh.position.z, simElapsed, waveAmp) + 0.25;
+          hz.mesh.rotation.x = Math.sin(simElapsed * 1.8 + hz.phase) * 0.14;
+        }
+        const dist = Math.hypot(
+          playerGroup.position.x - hz.mesh.position.x,
+          playerGroup.position.z - hz.mesh.position.z
+        );
+        if (dist < hz.radius + 4.2) {
+          hasCompletedRef.current = true;
+          if (hz.type === 'ROCK') {
+            setHazardAlert({
+              type: 'ROCK',
+              title: 'CRITICAL HULL BREACH — VESSEL GROUNDED',
+              detail: 'Uncharted reef/shoal impact ruptured forward ballast and cargo holds. Voyage terminated.'
+            });
+          } else {
+            setHazardAlert({
+              type: 'LOG',
+              title: 'RUDDER & HULL DAMAGED BY DRIFTING LOGS — 02:00 TO REACH NEAREST A* SAFE PORT',
+              detail: 'Submerged timber impact damaged steering gear. Divert immediately to the nearest A* Safe Harbor before hull flooding.'
+            });
+          }
+          break;
+        }
+      }
 
       // Keep infinite ocean centered on the vessel while evaluating world-space multi-octave waves
       waterMesh.position.x = playerGroup.position.x;
@@ -798,23 +930,21 @@ const VesselHelm3D = ({
       const orb = camOrbitRef.current;
 
       if (modeId === 1) {
-        // [1] Damped Inertial Drone Chase Camera (3.5 exponential damping factor for authentic naval mass)
+        // [1] Heading-Coupled Damped Drone Chase Camera (swings behind ship stern as heading changes)
         const followAngle =
-          (orb.isRightDown ? orb.yawOffset : 0.34) + Math.sin(simElapsed * OMEGA_LONG) * 0.035;
-        const camDist = 41 + Math.cos(simElapsed * OMEGA_MID) * 1.4;
+          s.headingRad + (orb.isRightDown ? orb.yawOffset : 0.28) + Math.sin(simElapsed * OMEGA_LONG) * 0.025;
+        const camDist = 42 + Math.cos(simElapsed * OMEGA_MID) * 1.4;
         const camHeight = 16.2 + Math.sin(simElapsed * OMEGA_LONG + 1.2) * 0.85;
 
         const targetX = playerGroup.position.x + Math.sin(followAngle) * camDist;
         const targetZ = playerGroup.position.z + Math.cos(followAngle) * camDist;
 
-        camera.position.lerp(new THREE.Vector3(targetX, camHeight, targetZ), 3.5 * rawDt);
+        camera.position.lerp(new THREE.Vector3(targetX, camHeight, targetZ), 4.5 * rawDt);
+        const lookAheadX = playerGroup.position.x - Math.sin(s.headingRad) * 8;
+        const lookAheadZ = playerGroup.position.z - Math.cos(s.headingRad) * 8;
         camLookTarget.lerp(
-          new THREE.Vector3(
-            playerGroup.position.x,
-            4.8 + s.heaveY * 0.35,
-            playerGroup.position.z - 3
-          ),
-          3.5 * rawDt
+          new THREE.Vector3(lookAheadX, 4.8 + s.heaveY * 0.35, lookAheadZ),
+          4.5 * rawDt
         );
         camera.lookAt(camLookTarget);
       } else if (modeId === 2) {
@@ -880,12 +1010,14 @@ const VesselHelm3D = ({
         const absHeel = Math.abs(s.rollAngleDeg).toFixed(1);
         const swellHeight = (waveAmp * 1.5).toFixed(1);
 
-        let banner = `AUTOPILOT LOCKED • COURSE 036° TRUE TOWARD ${(
-          destination || 'SINGAPORE'
-        ).toUpperCase()}`;
-        if (isCyclone) {
+        let banner = manualHelmRef.current
+          ? `⚠️ AUTOHELM DISENGAGED • MANUAL STEERING [A/D] TO AVOID SHOALS & DRIFTING LOGS`
+          : `AUTOPILOT LOCKED • COURSE ${String(s.compassHeadingDeg).padStart(3, '0')}° TRUE TOWARD ${(
+              destination || 'SINGAPORE'
+            ).toUpperCase()}`;
+        if (!manualHelmRef.current && isCyclone) {
           banner = `HEAVY WEATHER AUTOPILOT • ACTIVE ANTI-HEEL STABILIZATION ENGAGED`;
-        } else if (isDeteriorating) {
+        } else if (!manualHelmRef.current && isDeteriorating) {
           banner = `MODERATE SEA SWELL • AUTOPILOT MAINTAINING 15.0 KTS CRUISE`;
         }
 
@@ -901,7 +1033,7 @@ const VesselHelm3D = ({
           rpm: Math.round(85 + Math.sin(simElapsed * OMEGA_MID) * 1.2),
           fuelRateMt: (14.4 + (s.speedKmh / 28.15) * 0.15).toFixed(1),
           reeferTemp: displayTemp,
-          rudder: 0,
+          rudder: Math.round(s.rudderAngle),
           headingDeg: s.compassHeadingDeg,
           rollDeg: absHeel,
           swellMeters: swellHeight,
@@ -912,7 +1044,7 @@ const VesselHelm3D = ({
         });
 
         // Automatically trigger Port of Discharge Arrival Debrief if countdown reaches zero
-        if (remainingMs <= 0 && !hasCompletedRef.current && !showManualTrainingRef.current && onComplete) {
+        if (remainingMs <= 0 && !hasCompletedRef.current && onComplete) {
           hasCompletedRef.current = true;
           onComplete({
             success: true,
@@ -922,9 +1054,7 @@ const VesselHelm3D = ({
         }
       }
 
-      if (!showManualTrainingRef.current) {
-        renderer.render(scene, camera);
-      }
+      renderer.render(scene, camera);
     };
 
     animate();
@@ -937,6 +1067,7 @@ const VesselHelm3D = ({
       window.removeEventListener('mouseup', onMouseUp);
       container.removeEventListener('wheel', onWheel);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('resize', onResize);
       renderer.dispose();
     };
@@ -956,7 +1087,7 @@ const VesselHelm3D = ({
       {/* 3D THREE.JS OPEN-OCEAN VIEWPORT */}
       <div ref={mountRef} style={{ width: '100vw', height: '100vh' }} />
 
-      {!showManualTraining && (
+      {true && (
         <>
           {/* TOP CENTER BAR: DESTINATION & REAL-TIME VOYAGE ETA */}
       <div
@@ -1378,50 +1509,6 @@ const VesselHelm3D = ({
           </button>
         </div>
 
-        {/* MANUAL TRAINING OVERRIDE CARD */}
-        <div
-          style={{
-            width: 220,
-            background: 'rgba(11, 17, 32, 0.9)',
-            backdropFilter: 'blur(14px)',
-            border: '1px solid #f59e0b',
-            borderRadius: 12,
-            padding: 10,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 8,
-            boxShadow: '0 4px 16px rgba(245, 158, 11, 0.2)'
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: 10, color: '#94a3b8', fontWeight: 700, fontFamily: "'Space Mono', monospace" }}>KINEMATICS:</span>
-            <span style={{ fontSize: 11, color: '#38bdf8', fontWeight: 700, fontFamily: "'Space Mono', monospace" }}>AUTOPILOT</span>
-          </div>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowManualTraining(true);
-              showManualTrainingRef.current = true;
-            }}
-            style={{
-              width: '100%',
-              background: 'rgba(245, 158, 11, 0.15)',
-              color: '#f59e0b',
-              border: '1px solid #f59e0b',
-              borderRadius: 8,
-              padding: '8px',
-              fontFamily: "'Space Mono', monospace",
-              fontSize: 10,
-              fontWeight: 'bold',
-              cursor: 'pointer',
-              transition: 'all 0.2s'
-            }}
-          >
-            🎮 MANUAL HELM TRAINING
-          </button>
-        </div>
-
         {/* 2x2 Matrix Camera Director Grid ([1] - [4]) */}
         <div
           style={{
@@ -1463,6 +1550,74 @@ const VesselHelm3D = ({
               </button>
             );
           })}
+        </div>
+
+        {/* HELM CONTROL MODE TOGGLE (Directly Below POV Grid) */}
+        <div
+          style={{
+            width: 220,
+            background: 'rgba(11, 17, 32, 0.92)',
+            backdropFilter: 'blur(14px)',
+            border: `1px solid ${manualHelmActive ? '#f59e0b' : 'rgba(56, 189, 248, 0.35)'}`,
+            borderRadius: 12,
+            padding: 8,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            boxShadow: manualHelmActive ? '0 4px 16px rgba(245, 158, 11, 0.25)' : '0 4px 16px rgba(0, 0, 0, 0.4)'
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: 9.5, color: '#94a3b8', fontWeight: 700, fontFamily: "'Space Mono', monospace" }}>
+              HELM CONTROL:
+            </span>
+            <span
+              style={{
+                fontSize: 9.5,
+                color: manualHelmActive ? '#fbbf24' : '#38bdf8',
+                fontWeight: 700,
+                fontFamily: "'Space Mono', monospace"
+              }}
+            >
+              {manualHelmActive ? 'MANUAL [W/A/S/D]' : 'AUTOHELM ON'}
+            </span>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+            <button
+              type="button"
+              onClick={() => setHelmControlMode(false)}
+              style={{
+                padding: '7px 6px',
+                borderRadius: 7,
+                border: `1px solid ${!manualHelmActive ? '#38bdf8' : 'rgba(255, 255, 255, 0.08)'}`,
+                background: !manualHelmActive ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255, 255, 255, 0.02)',
+                color: !manualHelmActive ? '#38bdf8' : '#94a3b8',
+                fontFamily: "'Space Mono', monospace",
+                fontSize: 10,
+                fontWeight: 700,
+                cursor: 'pointer'
+              }}
+            >
+              AUTO
+            </button>
+            <button
+              type="button"
+              onClick={() => setHelmControlMode(true)}
+              style={{
+                padding: '7px 6px',
+                borderRadius: 7,
+                border: `1px solid ${manualHelmActive ? '#f59e0b' : 'rgba(255, 255, 255, 0.08)'}`,
+                background: manualHelmActive ? 'rgba(245, 158, 11, 0.22)' : 'rgba(255, 255, 255, 0.02)',
+                color: manualHelmActive ? '#fbbf24' : '#94a3b8',
+                fontFamily: "'Space Mono', monospace",
+                fontSize: 10,
+                fontWeight: 700,
+                cursor: 'pointer'
+              }}
+            >
+              MANUAL
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1582,7 +1737,9 @@ const VesselHelm3D = ({
               }}
             >
               HDG {String(hud.headingDeg).padStart(3, '0')}° •{' '}
-              <span style={{ color: '#2ecc71' }}>MIDSHIPS 0°</span>
+              <span style={{ color: hud.rudder === 0 ? '#2ecc71' : '#fbbf24' }}>
+                {hud.rudder > 0 ? `PORT ${hud.rudder}°` : hud.rudder < 0 ? `STBD ${Math.abs(hud.rudder)}°` : 'MIDSHIPS 0°'}
+              </span>
             </div>
             <div
               style={{
@@ -1654,7 +1811,7 @@ const VesselHelm3D = ({
       )}
 
       {/* ── MODE 2: AUTHENTIC PANORAMIC BRIDGE WHEELHOUSE OVERLAY ── */}
-      {!showManualTraining && cameraMode === 2 && (
+      {cameraMode === 2 && (
         <div style={{ position: 'absolute', inset: 0, zIndex: 10008, pointerEvents: 'none', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
 
           {/* CEILING VISOR */}
@@ -1811,26 +1968,91 @@ const VesselHelm3D = ({
         </div>
       )}
 
-      {/* MANUAL HELM SANDBOX OVERLAY */}
-      {showManualTraining && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 10050 }}>
-          <ManualVesselSim
-            weatherState={liveWeather}
-            cargo={cargo}
-            weightKg={resolvedWeightKg}
-            initialHealth={hud.health}
-            onExit={() => {
-              setShowManualTraining(false);
-              showManualTrainingRef.current = false;
+      {/* 3D COLLISION IMPORTANT ALERT MODAL (GROUNDING OR 02:00 TIMBER LOG EMERGENCY) */}
+      {hazardAlert && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 10060,
+            background: 'rgba(5, 8, 17, 0.86)',
+            backdropFilter: 'blur(14px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20
+          }}
+        >
+          <div
+            style={{
+              maxWidth: 500,
+              width: '100%',
+              background: '#0b1120',
+              border: `2px solid ${hazardAlert.type === 'ROCK' ? '#ef4444' : '#f59e0b'}`,
+              borderRadius: 16,
+              padding: '28px 32px',
+              color: '#f8fafc',
+              boxShadow: '0 24px 60px rgba(0,0,0,0.8)'
             }}
-            onComplete={() => {
-              setShowManualTraining(false);
-              showManualTrainingRef.current = false;
-            }}
-          />
+          >
+            <div
+              style={{
+                fontFamily: "'Space Mono', monospace",
+                fontSize: 11,
+                fontWeight: 700,
+                letterSpacing: 1,
+                color: hazardAlert.type === 'ROCK' ? '#ef4444' : '#fbbf24',
+                marginBottom: 8
+              }}
+            >
+              {hazardAlert.type === 'ROCK' ? '● CRITICAL GROUNDING ALERT' : '● EMERGENCY DAMAGE CONTROL'}
+            </div>
+            <h2
+              style={{
+                margin: '0 0 12px 0',
+                fontFamily: "'Space Mono', monospace",
+                fontSize: 17,
+                lineHeight: 1.4,
+                color: '#ffffff'
+              }}
+            >
+              {hazardAlert.title}
+            </h2>
+            <p style={{ margin: '0 0 22px 0', fontSize: 13, lineHeight: 1.6, color: '#94a3b8' }}>
+              {hazardAlert.detail}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                const outcome =
+                  hazardAlert.type === 'ROCK'
+                    ? { success: false, outcome: 'GROUNDING' }
+                    : { success: false, outcome: 'TIMBER_DAMAGE', repairSeconds: 120 };
+                setHazardAlert(null);
+                if (onComplete) onComplete(outcome);
+              }}
+              style={{
+                width: '100%',
+                padding: '12px 16px',
+                borderRadius: 10,
+                border: 'none',
+                background: hazardAlert.type === 'ROCK' ? '#ef4444' : '#f59e0b',
+                color: '#060a13',
+                fontFamily: "'Space Mono', monospace",
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: 'pointer'
+              }}
+            >
+              {hazardAlert.type === 'ROCK'
+                ? '[RETURN TO 2D COMMAND MAP]'
+                : '[RETURN TO 2D & DIVERT TO SAFE PORT]'}
+            </button>
+          </div>
         </div>
       )}
-    </div>
+
+      </div>
   );
 };
 

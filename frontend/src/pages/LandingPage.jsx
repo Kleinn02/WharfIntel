@@ -6,7 +6,7 @@ import {
   Layers, 
   Cpu, 
   Clock, 
-  GraduationCap,
+  Radio,
   Anchor,
   Ship,
   Building2,
@@ -85,9 +85,9 @@ const LandingPage = () => {
       desc: 'Python heapq priority queue dynamically ordering gate and berth discharge by cargo perishability and demurrage risk.'
     },
     {
-      icon: GraduationCap,
-      title: 'Integrated Maritime LMS',
-      desc: 'Role-based instructor sandbox for scenario orchestration, maritime courseware uploads, and automated competency exams.'
+      icon: Radio,
+      title: 'Live AISStream Telemetry',
+      desc: 'Real-time WebSocket ingestion of Southeast Asian vessel positions, kinematics, and port weather across regional corridors.'
     }
   ];
 
@@ -368,7 +368,7 @@ const LandingPage = () => {
 
         {/* --- FEATURE 2: THE 6-GRID --- */}
         <section id="features" className="feature-grid-section">
-          <h2 className="grid-heading">Core Computational &amp; Pedagogical Pipelines.</h2>
+          <h2 className="grid-heading">Core Computational &amp; Operational Pipelines.</h2>
           
           <motion.div 
             className="feature-grid"

@@ -136,6 +136,10 @@ const Admin = () => {
 
   // UI & Modal State
   const [overrideModal, setOverrideModal] = useState({ isOpen: false, state: null, duration: 5 });
+  const [injectShipId, setInjectShipId] = useState('');
+  const [injectProgress, setInjectProgress] = useState(50);
+  const [injectSeverity, setInjectSeverity] = useState('DETERIORATING');
+  const [injectFeedback, setInjectFeedback] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState('create');
   const [showLogoutModal, setShowLogoutModal] = useState(false);
@@ -149,13 +153,6 @@ const Admin = () => {
   const [password, setPassword] = useState('');
   const [role, setRole] = useState('user');
   const [message, setMessage] = useState('');
-
-  // Instructor Invite Modal State
-  const [inviteModalOpen, setInviteModalOpen] = useState(false);
-  const [inviteAdminPassword, setInviteAdminPassword] = useState('');
-  const [generatedInvite, setGeneratedInvite] = useState(null);
-  const [inviteError, setInviteError] = useState('');
-  const [isGeneratingInvite, setIsGeneratingInvite] = useState(false);
 
   const currentAdminName = localStorage.getItem('username') || 'admin';
 
@@ -310,6 +307,41 @@ const Admin = () => {
     }
   };
 
+  const handleInjectVesselStorm = async (immediate = false) => {
+    const outboundList = globalFleets.filter((f) => f.status === 'Outbound');
+    const targetRawId = injectShipId || (outboundList[0]?.id ? outboundList[0].id.replace('TRK-', '') : '');
+    if (!targetRawId) {
+      setInjectFeedback('No active Outbound vessel available.');
+      return;
+    }
+
+    try {
+      const res = await fetch(`http://127.0.0.1:8000/api/admin/ticketing/${targetRawId}/inject_storm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          progress_percent: Number(injectProgress),
+          severity: injectSeverity,
+          immediate
+        })
+      });
+      if (res.ok) {
+        const out = await res.json();
+        setActiveWeatherOverride(injectSeverity);
+        setWeatherSyncTrigger((prev) => prev + 1);
+        setInjectFeedback(
+          immediate
+            ? `Storm triggered NOW on ${out.ship_id} (${out.severity}).`
+            : `Locked ${out.severity} on ${out.ship_id} at ${out.progress_percent}% progress.`
+        );
+        fetchData();
+        setTimeout(() => setInjectFeedback(''), 4000);
+      }
+    } catch (e) {
+      console.error('Targeted storm injection failed', e);
+    }
+  };
+
   const openCreateModal = () => {
     setModalMode('create');
     setUsername('');
@@ -319,51 +351,12 @@ const Admin = () => {
     setIsModalOpen(true);
   };
 
-  const openInviteModal = () => {
-    setInviteAdminPassword('');
-    setGeneratedInvite(null);
-    setInviteError('');
-    setInviteModalOpen(true);
-  };
-
-  const generateInstructorInvite = async (event) => {
-    event.preventDefault();
-    setInviteError('');
-    setIsGeneratingInvite(true);
-    try {
-      const response = await fetch('http://127.0.0.1:8000/api/admin/instructor-invites', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          admin_username: localStorage.getItem('username'),
-          admin_password: inviteAdminPassword,
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || 'Could not generate an instructor invite.');
-      setGeneratedInvite(data);
-      setInviteAdminPassword('');
-    } catch (error) {
-      setInviteError(error.message || 'Could not reach the backend.');
-    } finally {
-      setIsGeneratingInvite(false);
-    }
-  };
-
-  const copyInstructorInvite = async () => {
-    try {
-      await navigator.clipboard.writeText(generatedInvite.invite_code);
-      setInviteError('Invite copied. Share it only with the intended instructor.');
-    } catch {
-      setInviteError('Clipboard access is unavailable. Select and copy the invite code.');
-    }
-  };
-
   const openEditModal = (user) => {
     setModalMode('edit');
     setEditId(user.id);
     setUsername(user.username);
-    setRole(user.role || (user.username === 'admin' ? 'admin' : 'user'));
+    const normalized = (user.role || '').toLowerCase() === 'admin' || user.username === 'admin' ? 'admin' : 'user';
+    setRole(normalized);
     setMessage('');
     setIsModalOpen(true);
   };
@@ -488,7 +481,6 @@ const Admin = () => {
   const formatUserRoleLabel = (user) => {
     const raw = (user.role || (user.username === 'admin' ? 'admin' : 'user')).toLowerCase();
     if (raw === 'admin') return { label: 'Admin', className: 'role-chip-admin' };
-    if (raw === 'instructor') return { label: 'Instructor', className: 'role-chip-instructor' };
     return { label: 'User', className: 'role-chip-user' };
   };
 
@@ -707,17 +699,13 @@ const Admin = () => {
                 <div>
                   <h1 className="admin-panel-title">User Directory</h1>
                   <p className="admin-panel-subtitle">
-                    Manage registered admins, instructors, users, and active fleet deployments.
+                    Manage registered admins, users, and active fleet deployments.
                   </p>
                 </div>
                 <div className="admin-provision-actions">
                   <button type="button" className="btn-primary-periwinkle" onClick={openCreateModal}>
                     <Plus size={16} />
                     <span>+ Add User</span>
-                  </button>
-                  <button type="button" className="btn-secondary-slate" onClick={openInviteModal}>
-                    <KeyRound size={15} />
-                    <span>Generate Instructor Invite</span>
                   </button>
                 </div>
               </div>
@@ -1150,6 +1138,158 @@ const Admin = () => {
                           <span className="climate-risk-tag">85% Risk</span>
                         </button>
                       </div>
+
+                      {/* TARGETED VESSEL STORM INJECTOR (40% - 70% PROGRESS MILESTONE) */}
+                      <div
+                        style={{
+                          marginTop: '14px',
+                          paddingTop: '12px',
+                          borderTop: '1px solid rgba(255,255,255,0.08)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '8px'
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span style={{ fontSize: '10px', fontWeight: 700, letterSpacing: '0.06em', color: '#82a0ff' }}>
+                            VESSEL HAZARD INTERCEPT
+                          </span>
+                          <span style={{ fontSize: '10px', color: '#94a3b8', fontFamily: 'monospace' }}>
+                            40%–70% GATE
+                          </span>
+                        </div>
+
+                        {(() => {
+                          const outboundVessels = globalFleets.filter((f) => f.status === 'Outbound');
+                          const selectedVal =
+                            injectShipId || (outboundVessels[0]?.id ? outboundVessels[0].id.replace('TRK-', '') : '');
+                          return (
+                            <>
+                              <select
+                                value={selectedVal}
+                                onChange={(e) => setInjectShipId(e.target.value)}
+                                style={{
+                                  width: '100%',
+                                  padding: '7px 8px',
+                                  borderRadius: '7px',
+                                  background: '#0b0f19',
+                                  border: '1px solid rgba(255,255,255,0.12)',
+                                  color: '#f8fafc',
+                                  fontSize: '11px'
+                                }}
+                              >
+                                {outboundVessels.length === 0 ? (
+                                  <option value="">No Outbound Vessels</option>
+                                ) : (
+                                  outboundVessels.map((v) => {
+                                    const raw = v.id.replace('TRK-', '');
+                                    const nav = calculateNavigation(v);
+                                    return (
+                                      <option key={v.id} value={raw}>
+                                        {v.id} • {v.cargo} → {v.destination_country} ({(nav.progress * 100).toFixed(0)}%)
+                                      </option>
+                                    );
+                                  })
+                                )}
+                              </select>
+
+                              <div style={{ display: 'flex', gap: '6px' }}>
+                                <select
+                                  value={injectSeverity}
+                                  onChange={(e) => setInjectSeverity(e.target.value)}
+                                  style={{
+                                    flex: 1.3,
+                                    padding: '6px 8px',
+                                    borderRadius: '7px',
+                                    background: '#0b0f19',
+                                    border: '1px solid rgba(255,255,255,0.12)',
+                                    color: injectSeverity === 'CYCLONE IMMINENT' ? '#ef4444' : '#f1c40f',
+                                    fontSize: '10.5px',
+                                    fontWeight: 700
+                                  }}
+                                >
+                                  <option value="DETERIORATING">DETERIORATING (+6h)</option>
+                                  <option value="CYCLONE IMMINENT">CYCLONE (FATAL)</option>
+                                </select>
+
+                                <div
+                                  style={{
+                                    flex: 1,
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    padding: '0 8px',
+                                    borderRadius: '7px',
+                                    background: '#0b0f19',
+                                    border: '1px solid rgba(255,255,255,0.12)',
+                                    fontSize: '11px',
+                                    color: '#38bdf8',
+                                    fontWeight: 700
+                                  }}
+                                >
+                                  <span>HIT @</span>
+                                  <span>{injectProgress}%</span>
+                                </div>
+                              </div>
+
+                              <input
+                                type="range"
+                                min="40"
+                                max="70"
+                                step="5"
+                                value={injectProgress}
+                                onChange={(e) => setInjectProgress(Number(e.target.value))}
+                                style={{ width: '100%', accentColor: '#82a0ff', cursor: 'pointer' }}
+                              />
+
+                              <div style={{ display: 'flex', gap: '6px' }}>
+                                <button
+                                  type="button"
+                                  disabled={outboundVessels.length === 0}
+                                  onClick={() => handleInjectVesselStorm(false)}
+                                  style={{
+                                    flex: 1,
+                                    padding: '7px 8px',
+                                    borderRadius: '7px',
+                                    border: '1px solid rgba(130, 160, 255, 0.45)',
+                                    background: 'rgba(130, 160, 255, 0.16)',
+                                    color: '#82a0ff',
+                                    fontSize: '10.5px',
+                                    fontWeight: 700,
+                                    cursor: outboundVessels.length === 0 ? 'not-allowed' : 'pointer'
+                                  }}
+                                >
+                                  LOCK AT {injectProgress}%
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={outboundVessels.length === 0}
+                                  onClick={() => handleInjectVesselStorm(true)}
+                                  style={{
+                                    flex: 1,
+                                    padding: '7px 8px',
+                                    borderRadius: '7px',
+                                    border: '1px solid rgba(239, 68, 68, 0.5)',
+                                    background: 'rgba(239, 68, 68, 0.16)',
+                                    color: '#fca5a5',
+                                    fontSize: '10.5px',
+                                    fontWeight: 700,
+                                    cursor: outboundVessels.length === 0 ? 'not-allowed' : 'pointer'
+                                  }}
+                                >
+                                  HIT NOW
+                                </button>
+                              </div>
+
+                              {injectFeedback && (
+                                <div style={{ fontSize: '10px', color: '#10b981', lineHeight: 1.4 }}>
+                                  {injectFeedback}
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1332,7 +1472,6 @@ const Admin = () => {
                   required
                 >
                   <option value="user">User</option>
-                  <option value="instructor">Instructor</option>
                   <option value="admin">Admin</option>
                 </select>
               </div>
@@ -1349,103 +1488,6 @@ const Admin = () => {
               </div>
             </form>
           </div>
-        </div>
-      )}
-
-      {/* --- INSTRUCTOR INVITE MODAL --- */}
-      {inviteModalOpen && (
-        <div className="modal-overlay" onClick={() => setInviteModalOpen(false)}>
-          <section
-            className="admin-modal-card"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="instructor-invite-title"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="admin-modal-header">
-              <div>
-                <p className="admin-invite-eyebrow">USERS / ACCESS CONTROL</p>
-                <h2 id="instructor-invite-title">Generate Instructor Invite</h2>
-              </div>
-              <button
-                type="button"
-                className="modal-close-btn"
-                onClick={() => setInviteModalOpen(false)}
-                aria-label="Close instructor invite"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <p className="admin-invite-description">
-              Create a random, single-use invite code that expires after 24 hours. Verify your admin password to continue.
-            </p>
-
-            {!generatedInvite ? (
-              <form className="admin-modal-form" onSubmit={generateInstructorInvite}>
-                <div className="form-group">
-                  <label htmlFor="invite-admin-username">Admin Username</label>
-                  <input id="invite-admin-username" type="text" value={currentAdminName} readOnly />
-                </div>
-                <div className="form-group">
-                  <label htmlFor="invite-admin-password">Admin Password</label>
-                  <input
-                    id="invite-admin-password"
-                    type="password"
-                    value={inviteAdminPassword}
-                    onChange={(e) => setInviteAdminPassword(e.target.value)}
-                    autoComplete="current-password"
-                    required
-                  />
-                </div>
-                {inviteError && (
-                  <p className="modal-error-banner" role="alert">
-                    {inviteError}
-                  </p>
-                )}
-                <div className="admin-modal-actions">
-                  <button type="button" className="btn-secondary-slate" onClick={() => setInviteModalOpen(false)}>
-                    Cancel
-                  </button>
-                  <button type="submit" className="btn-primary-periwinkle" disabled={isGeneratingInvite}>
-                    {isGeneratingInvite ? 'Generating...' : 'Generate Code'}
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <div className="admin-modal-form">
-                <div className="form-group">
-                  <label htmlFor="generated-instructor-invite">Single-Use Instructor Code</label>
-                  <input
-                    id="generated-instructor-invite"
-                    value={generatedInvite.invite_code}
-                    readOnly
-                    onFocus={(e) => e.target.select()}
-                  />
-                </div>
-                <p className="admin-invite-description">
-                  Expires{' '}
-                  {new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(
-                    new Date(generatedInvite.expires_at)
-                  )}
-                  . The instructor enters this code when registering.
-                </p>
-                {inviteError && (
-                  <p className="admin-invite-copy-note" role="status">
-                    {inviteError}
-                  </p>
-                )}
-                <div className="admin-modal-actions">
-                  <button type="button" className="btn-secondary-slate" onClick={() => setInviteModalOpen(false)}>
-                    Close
-                  </button>
-                  <button type="button" className="btn-primary-periwinkle" onClick={copyInstructorInvite}>
-                    Copy Code
-                  </button>
-                </div>
-              </div>
-            )}
-          </section>
         </div>
       )}
 
