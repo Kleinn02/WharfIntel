@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+app/__pycache__/
+app/ais_data.csv
+app/congestion_rf_model.joblib
