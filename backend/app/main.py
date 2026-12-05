@@ -1,6 +1,7 @@
 # app/main.py
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI, HTTPException, Depends, WebSocket, WebSocketDisconnect, BackgroundTasks, status
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from typing import List, Optional
@@ -23,10 +24,14 @@ from datetime import datetime, timedelta
 from . import models, database, pathfinder
 from .database import engine, get_db, Base
 from .models import User, Shipment
-from .auth import get_password_hash, verify_password
-# 🔥 NEW: Added WebSocket, WebSocketDisconnect, and BackgroundTasks
-from fastapi import FastAPI, HTTPException, Depends, WebSocket, WebSocketDisconnect, BackgroundTasks
-from fastapi.middleware.cors import CORSMiddleware
+from .auth import (
+    get_password_hash,
+    verify_password,
+    create_access_token,
+    get_current_user,
+    require_admin,
+    normalize_role,
+)
 
 # --- PRE-TRAINED ML ENGINES ---
 print("🧠 Booting WharfIntel Predictive ML Engines...")
@@ -77,10 +82,62 @@ DESTINATION_PRICING = {
     "Vientiane, Laos": 16000
 }
 
-# Initialize Database
+# Initialize Database & apply safe idempotent column migrations
 Base.metadata.create_all(bind=engine)
 
+
+def _ensure_schema_columns():
+    """Ensure additive columns/FKs exist on pre-existing PostgreSQL tables."""
+    statements = [
+        "ALTER TABLE shipments ADD COLUMN IF NOT EXISTS incoterm VARCHAR DEFAULT 'CIF';",
+        "ALTER TABLE shipments ADD COLUMN IF NOT EXISTS teu_count INTEGER DEFAULT 1;",
+        "ALTER TABLE shipments ADD COLUMN IF NOT EXISTS vgm_status VARCHAR DEFAULT 'VERIFIED';",
+        "ALTER TABLE shipments ADD COLUMN IF NOT EXISTS berth_cleared BOOLEAN DEFAULT FALSE;",
+        "ALTER TABLE system_logs ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;",
+    ]
+    with engine.connect() as conn:
+        for stmt in statements:
+            try:
+                conn.execute(text(stmt))
+            except Exception as exc:
+                print(f"⚠️ Schema sync skipped ({stmt}): {exc}")
+        conn.commit()
+
+
+_ensure_schema_columns()
+
 app = FastAPI(title="WharfIntel Command Center API")
+
+
+def _assert_username_access(target_username: str, current_user: User) -> None:
+    if normalize_role(getattr(current_user, "role", None), current_user.username) == "admin":
+        return
+    if current_user.username != target_username:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: you can only access your own account resources",
+        )
+
+
+def _assert_ship_access(ship: Shipment, current_user: User) -> None:
+    if normalize_role(getattr(current_user, "role", None), current_user.username) == "admin":
+        return
+    if ship.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: consignment belongs to another commander",
+        )
+
+
+def _is_pre_departure_editable(ship: Shipment) -> bool:
+    """Option A: shipments are editable/cancellable only before berth clearance / sea transit."""
+    if bool(getattr(ship, "berth_cleared", False)):
+        return False
+    if ship.status in ("Loading", "Arrived", "Failed", "Sheltered"):
+        return False
+    if bool(getattr(ship, "storm_event_handled", False)) or (getattr(ship, "shelter_count", 0) or 0) > 0:
+        return False
+    return True
 
 # ==========================================
 # 🔥 TERMINAL PRIORITY QUEUE (MIN-HEAP)
@@ -291,10 +348,18 @@ async def websocket_endpoint(websocket: WebSocket):
     except WebSocketDisconnect:
         manager.disconnect(websocket)
 
+raw_allowed_origins = os.getenv("ALLOWED_ORIGINS", "*").strip()
+if raw_allowed_origins == "*":
+    cors_origins = ["*"]
+    cors_credentials = False
+else:
+    cors_origins = [origin.strip() for origin in raw_allowed_origins.split(",") if origin.strip()]
+    cors_credentials = True
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=cors_origins,
+    allow_credentials=cors_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -307,9 +372,13 @@ BOOSTER_PRICING = {
 
 # --- AISStream Live Traffic Engine ---
 LIVE_VESSELS = {}
+MAX_LIVE_VESSELS = int(os.getenv("MAX_LIVE_VESSELS", "1500"))
 
 async def fetch_ais_stream():
-    api_key = "9b10e83852926e663e32eb347078171bae11e0bc" 
+    api_key = os.getenv("AISSTREAM_API_KEY", "9b10e83852926e663e32eb347078171bae11e0bc").strip()
+    if not api_key or api_key.lower() == "disabled":
+        print("📡 AISStream telemetry disabled via AISSTREAM_API_KEY.")
+        return
     bounding_box = [[[-11.0, 92.0], [21.0, 141.0]]]
     subscribe_message = {
         "APIKey": api_key,
@@ -344,6 +413,9 @@ async def fetch_ais_stream():
                                 hdg = int(cog)
 
                             existing = LIVE_VESSELS.get(mmsi, {})
+                            if mmsi not in LIVE_VESSELS and len(LIVE_VESSELS) >= MAX_LIVE_VESSELS:
+                                oldest_key = next(iter(LIVE_VESSELS))
+                                LIVE_VESSELS.pop(oldest_key, None)
                             LIVE_VESSELS[mmsi] = {
                                 "id": str(mmsi),
                                 "mmsi": str(mmsi),
@@ -455,24 +527,51 @@ class ShipmentCreate(BaseModel):
     destination_country: str
     scale: str
     category: str  # 🔥 ADD THIS
-    username: str
+    username: Optional[str] = None
     departure_time: Optional[str] = None
     incoterm: str = "CIF"
     teu_count: int = 1
     vgm_status: str = "VERIFIED"
+
+
+class ShipmentUpdate(BaseModel):
+    cargo_name: Optional[str] = None
+    weight_kg: Optional[int] = None
+    destination_country: Optional[str] = None
+    scale: Optional[str] = None
+    category: Optional[str] = None
+    incoterm: Optional[str] = None
+    teu_count: Optional[int] = None
+
+
+# --- HEALTH & ROOT ENDPOINTS ---
+@app.get("/")
+@app.get("/health")
+def health_check():
+    return {
+        "status": "ok",
+        "service": "WharfIntel Command Center API",
+        "ml_models_loaded": len(CONGESTION_BRAINS) + (1 if transit_rf_model else 0),
+    }
+
 
 # --- AUTH ENDPOINTS ---
 @app.post("/register")
 def register(user: UserAuth, db: Session = Depends(get_db)):
     if db.query(User).filter(User.username == user.username).first():
         raise HTTPException(status_code=400, detail="Commander ID already exists")
-    new_user = User(username=user.username, hashed_password=get_password_hash(user.password))
+    new_user = User(username=user.username, hashed_password=get_password_hash(user.password), role="user")
     db.add(new_user)
-    
-    # 🔥 NEW: Permanent System Log
-    new_log = models.SystemLog(event_type="AUTH", description=f"New Commander provisioned: {user.username}")
+    db.flush()
+
+    # Permanent System Log linked via user_id FK
+    new_log = models.SystemLog(
+        user_id=new_user.id,
+        event_type="AUTH",
+        description=f"New Commander provisioned: {user.username}",
+    )
     db.add(new_log)
-    
+
     db.commit()
     return {"message": "Commander registered"}
 
@@ -481,24 +580,26 @@ def login(user: UserAuth, db: Session = Depends(get_db)):
     db_user = db.query(User).filter(User.username == user.username).first()
     if not db_user or not verify_password(user.password, db_user.hashed_password):
         raise HTTPException(status_code=401, detail="Invalid credentials")
-    
-    # 🛡️ BULLETPROOF ROLE CHECK: Bypasses model syncing issues
-    user_role = getattr(db_user, 'role', None)
-    
-    # Fallback if your app/models.py hasn't mapped the column yet
-    if user_role is None:
-        user_role = "admin" if db_user.username == "admin" else "user"
-    elif user_role in ("commander", "instructor"):
-        user_role = "user"
-    
+
+    user_role = normalize_role(getattr(db_user, "role", None), db_user.username)
+    access_token = create_access_token(db_user.id, db_user.username, user_role)
+
     return {
-        "message": "Login successful", 
+        "message": "Login successful",
         "user": db_user.username,
-        "role": user_role
+        "role": user_role,
+        "access_token": access_token,
+        "token_type": "bearer",
     }
 
 @app.put("/api/user/{username}/password")
-def update_password(username: str, data: PasswordUpdate, db: Session = Depends(get_db)):
+def update_password(
+    username: str,
+    data: PasswordUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _assert_username_access(username, current_user)
     user = db.query(User).filter(User.username == username).first()
     if not user:
         raise HTTPException(status_code=404, detail="Commander not found")
@@ -509,11 +610,22 @@ def update_password(username: str, data: PasswordUpdate, db: Session = Depends(g
         
     # Hash the new password and save it
     user.hashed_password = get_password_hash(data.new_password)
+    db.add(models.SystemLog(
+        user_id=user.id,
+        event_type="AUTH",
+        description=f"Security credentials updated for: {username}",
+    ))
     db.commit()
     return {"message": "Security credentials updated successfully."}
 
 @app.delete("/api/user/{username}")
-def delete_account(username: str, data: AccountDelete, db: Session = Depends(get_db)):
+def delete_account(
+    username: str,
+    data: AccountDelete,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _assert_username_access(username, current_user)
     user = db.query(User).filter(User.username == username).first()
     if not user:
         raise HTTPException(status_code=404, detail="Commander not found")
@@ -528,7 +640,7 @@ def delete_account(username: str, data: AccountDelete, db: Session = Depends(get
     # Delete the user
     db.delete(user)
     
-    # 🔥 NEW: Permanent System Log
+    # Permanent System Log
     new_log = models.SystemLog(event_type="SYSTEM", description=f"Commander decommissioned: {username}")
     db.add(new_log)
     
@@ -537,7 +649,12 @@ def delete_account(username: str, data: AccountDelete, db: Session = Depends(get
 
 # --- SIMULATION AUTHORITATIVE API ---
 @app.get("/api/user/{username}/profile")
-def get_user_profile(username: str, db: Session = Depends(get_db)):
+def get_user_profile(
+    username: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _assert_username_access(username, current_user)
     user = db.query(User).filter(User.username == username).first()
     if not user:
         raise HTTPException(status_code=404, detail="Commander not found")
@@ -574,10 +691,23 @@ def get_live_radar():
     # 🔥 BUMP TO 1000: Leaflet MarkerCluster can handle this smoothly.
     return list(LIVE_VESSELS.values())
 
-# 🔥 ROUTE HARMONIZATION: Updated to send authoritative cargo_health
+# 🔥 ROUTE HARMONIZATION: Row-level access control — admins view global fleet, users view own shipments
 @app.get("/api/admin/ticketing/active")
-def get_all_active_exports(db: Session = Depends(get_db)):
-    shipments = db.query(Shipment).all()
+def get_all_active_exports(
+    username: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    is_admin = normalize_role(getattr(current_user, "role", None), current_user.username) == "admin"
+    query = db.query(Shipment)
+    if is_admin:
+        if username:
+            target = db.query(User).filter(User.username == username).first()
+            shipments = query.filter(Shipment.user_id == target.id).all() if target else []
+        else:
+            shipments = query.all()
+    else:
+        shipments = query.filter(Shipment.user_id == current_user.id).all()
     result = []
     for s in shipments:
         user = db.query(User).filter(User.id == s.user_id).first()
@@ -600,18 +730,31 @@ def get_all_active_exports(db: Session = Depends(get_db)):
             "storm_event_handled": s.storm_event_handled,
             "shelter_count": s.shelter_count,
             "storm_time": s.storm_time,
+            "berth_cleared": bool(getattr(s, 'berth_cleared', False)),
             "cargo_health": getattr(s, 'cargo_health', 100.0),
             "commander": user.username if user else "Unknown"
         })
     return result
 
 @app.post("/api/ticketing/{ship_id}/gate_in")
-def terminal_gate_in(ship_id: int, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def terminal_gate_in(
+    ship_id: int,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     global HEAP_COUNTER, QUEUED_TIMESTAMPS, CUTOFF_TIMESTAMPS, CUTOFF_SKIPPED
     with HEAP_LOCK:
         ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
         if not ship:
             raise HTTPException(status_code=404, detail="Shipment not found")
+        _assert_ship_access(ship, current_user)
+        is_admin = normalize_role(getattr(current_user, "role", None), current_user.username) == "admin"
+        if not is_admin and not _is_pre_departure_editable(ship):
+            raise HTTPException(
+                status_code=400,
+                detail="Consignment cannot be cancelled once berthed or underway at sea.",
+            )
 
         cutoff_minutes = 2 if "Perishable" in (ship.category or "") else 5
 
@@ -657,7 +800,8 @@ def skip_terminal_cutoff(
     ship_id: int,
     background_tasks: BackgroundTasks,
     dispatch_mode: Optional[str] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     global ACTIVE_BERTH_SHIPMENT_ID, TERMINAL_HEAP_QUEUE, CUTOFF_TIMESTAMPS, CUTOFF_SKIPPED, QUEUED_TIMESTAMPS, DISPATCH_MODE
     with HEAP_LOCK:
@@ -667,6 +811,13 @@ def skip_terminal_cutoff(
         ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
         if not ship:
             raise HTTPException(status_code=404, detail="Shipment not found")
+        _assert_ship_access(ship, current_user)
+        is_admin = normalize_role(getattr(current_user, "role", None), current_user.username) == "admin"
+        if not is_admin and not _is_pre_departure_editable(ship):
+            raise HTTPException(
+                status_code=400,
+                detail="Consignment cannot be cancelled once berthed or underway at sea.",
+            )
 
         now = datetime.utcnow()
         CUTOFF_SKIPPED.add(ship_id)
@@ -735,7 +886,8 @@ def release_terminal_berth(
     background_tasks: BackgroundTasks,
     dispatch_mode: Optional[str] = None,
     release_batch: bool = True,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     global ACTIVE_BERTH_SHIPMENT_ID, DISPATCH_MODE, TERMINAL_HEAP_QUEUE
     with HEAP_LOCK:
@@ -743,6 +895,8 @@ def release_terminal_berth(
             DISPATCH_MODE = dispatch_mode.upper()
 
         ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
+        if ship:
+            _assert_ship_access(ship, current_user)
         released_ids = []
 
         if ship:
@@ -759,9 +913,11 @@ def release_terminal_berth(
                 )
                 for member in berth_cohort:
                     member.status = "Outbound"
+                    member.berth_cleared = True
                     released_ids.append(member.id)
             elif ship.status in ["Queued", "Loading"]:
                 ship.status = "Outbound"
+                ship.berth_cleared = True
                 released_ids.append(ship.id)
             db.commit()
 
@@ -787,12 +943,24 @@ def release_terminal_berth(
         }
 
 @app.post("/api/ticketing/{ship_id}/yield_berth")
-def yield_terminal_berth(ship_id: int, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def yield_terminal_berth(
+    ship_id: int,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     global ACTIVE_BERTH_SHIPMENT_ID, TERMINAL_HEAP_QUEUE, HEAP_COUNTER
     with HEAP_LOCK:
         ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
         if not ship:
             raise HTTPException(status_code=404, detail="Shipment not found")
+        _assert_ship_access(ship, current_user)
+        is_admin = normalize_role(getattr(current_user, "role", None), current_user.username) == "admin"
+        if not is_admin and not _is_pre_departure_editable(ship):
+            raise HTTPException(
+                status_code=400,
+                detail="Consignment cannot be cancelled once berthed or underway at sea.",
+            )
 
         # Return entire active berth batch back to Queued so Berth 02 never splits a vessel destination
         berth_cohort = (
@@ -834,7 +1002,8 @@ def yield_terminal_berth(ship_id: int, background_tasks: BackgroundTasks, db: Se
 def tick_terminal_queue(
     background_tasks: BackgroundTasks,
     dispatch_mode: Optional[str] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Explicit write endpoint for cut-off expiry promotion & aging refresh."""
     global DISPATCH_MODE
@@ -850,7 +1019,8 @@ def tick_terminal_queue(
 @app.get("/api/ticketing/terminal_queue")
 def get_terminal_queue(
     dispatch_mode: Optional[str] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Pure read-only snapshot of Berth 02 and the Binary Min-Heap Queue (no DB commits or broadcasts)."""
     with HEAP_LOCK:
@@ -961,8 +1131,17 @@ def get_terminal_queue(
         }
 
 @app.post("/api/ticketing/create")
-def initiate_export(ticket: ShipmentCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.username == ticket.username).first()
+def initiate_export(
+    ticket: ShipmentCreate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    is_admin = normalize_role(getattr(current_user, "role", None), current_user.username) == "admin"
+    if is_admin and ticket.username:
+        user = db.query(User).filter(User.username == ticket.username).first()
+    else:
+        user = current_user
     if not user:
         raise HTTPException(status_code=404, detail="Commander not found")
 
@@ -1057,6 +1236,7 @@ def initiate_export(ticket: ShipmentCreate, background_tasks: BackgroundTasks, d
     
     db.add(new_shipment)
     db.add(models.SystemLog(
+        user_id=user.id,
         event_type="DISPATCH",
         description=(
             f"Cmdr {user.username} booked {ticket.cargo_name} to {ticket.destination_country} "
@@ -1087,12 +1267,158 @@ def initiate_export(ticket: ShipmentCreate, background_tasks: BackgroundTasks, d
         }
     }
 
+@app.put("/api/ticketing/{ship_id}")
+def update_shipment(
+    ship_id: int,
+    data: ShipmentUpdate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update consignment manifest fields (Full CRUD Update operation)."""
+    ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
+    if not ship:
+        raise HTTPException(status_code=404, detail="Shipment not found")
+    _assert_ship_access(ship, current_user)
+
+    if not _is_pre_departure_editable(ship):
+        raise HTTPException(
+            status_code=400,
+            detail="Consignment is locked in transit once berth clearance / ocean departure begins.",
+        )
+
+    next_weight = data.weight_kg if data.weight_kg is not None else (ship.weight_kg or 5000)
+    next_teu = max(1, data.teu_count if data.teu_count is not None else (getattr(ship, "teu_count", 1) or 1))
+    if (next_weight / next_teu) > 25000:
+        raise HTTPException(
+            status_code=400,
+            detail="VGM OVERLOAD: Exceeds 25,000 kg (25 Tons) crane safety limit per container",
+        )
+
+    route_dirty = False
+    if data.cargo_name is not None and data.cargo_name.strip():
+        ship.cargo_name = data.cargo_name.strip()
+    if data.weight_kg is not None:
+        ship.weight_kg = next_weight
+    if data.teu_count is not None:
+        ship.teu_count = next_teu
+    if data.incoterm is not None and data.incoterm.strip():
+        ship.incoterm = data.incoterm.strip()
+    if data.category is not None and data.category != ship.category:
+        ship.category = data.category
+        route_dirty = True
+    if data.scale is not None and data.scale != ship.scale:
+        ship.scale = data.scale
+        route_dirty = True
+    if data.destination_country is not None and data.destination_country != ship.destination_country:
+        ship.destination_country = data.destination_country
+        route_dirty = True
+
+    if route_dirty:
+        current_weather = get_weather_state(0)
+        weather_risk = float(current_weather["risk_percent"])
+        active_congestion_zones = get_congestion_zones()
+        origin_facility = "Central Cold Storage" if "Perishable" in (ship.category or "") else "Panabo North Facility"
+        astar_result = pathfinder.a_star_route_detailed(
+            start_node=origin_facility,
+            target_node=ship.destination_country,
+            weather_risk=weather_risk,
+            congestion_zones=active_congestion_zones,
+            scale=ship.scale,
+        )
+        ship.route_waypoints = astar_result["waypoints"]
+        ship.departure_time = datetime.utcnow()
+        predicted_hours = predict_transit_hours(float(astar_result["distance_nm"]), float(ship.weight_kg), weather_risk)
+        ship.total_duration_ms = float(predicted_hours * 60 * 60 * 500)
+
+    db.add(models.SystemLog(
+        user_id=current_user.id,
+        event_type="DISPATCH",
+        description=f"TRK-{ship.id} manifest updated by {current_user.username} ({ship.cargo_name} -> {ship.destination_country})",
+    ))
+    db.commit()
+    db.refresh(ship)
+
+    background_tasks.add_task(manager.broadcast, {
+        "event": "SYNC_MAP",
+        "commander": current_user.username,
+        "action": f"updated manifest for TRK-{ship.id}",
+    })
+    return {
+        "status": "updated",
+        "shipment_id": ship.id,
+        "cargo_name": ship.cargo_name,
+        "weight_kg": ship.weight_kg,
+        "teu_count": ship.teu_count,
+        "incoterm": ship.incoterm,
+        "destination_country": ship.destination_country,
+        "scale": ship.scale,
+        "category": ship.category,
+    }
+
+
+@app.delete("/api/ticketing/{ship_id}")
+def delete_shipment(
+    ship_id: int,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Cancel and delete a consignment (Full CRUD Delete operation)."""
+    global ACTIVE_BERTH_SHIPMENT_ID, TERMINAL_HEAP_QUEUE
+    with HEAP_LOCK:
+        ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
+        if not ship:
+            raise HTTPException(status_code=404, detail="Shipment not found")
+        _assert_ship_access(ship, current_user)
+        is_admin = normalize_role(getattr(current_user, "role", None), current_user.username) == "admin"
+        if not is_admin and not _is_pre_departure_editable(ship):
+            raise HTTPException(
+                status_code=400,
+                detail="Consignment cannot be cancelled once berthed or underway at sea.",
+            )
+
+        cargo_label = ship.cargo_name
+        TERMINAL_HEAP_QUEUE[:] = [item for item in TERMINAL_HEAP_QUEUE if item[2] != ship_id]
+        heapq.heapify(TERMINAL_HEAP_QUEUE)
+        QUEUED_TIMESTAMPS.pop(ship_id, None)
+        CUTOFF_TIMESTAMPS.pop(ship_id, None)
+        CUTOFF_SKIPPED.discard(ship_id)
+
+        db.delete(ship)
+        db.add(models.SystemLog(
+            user_id=current_user.id,
+            event_type="DISPATCH",
+            description=f"TRK-{ship_id} ({cargo_label}) cancelled/deleted by {current_user.username}",
+        ))
+        db.commit()
+
+        remaining_loading = _sync_active_berth_id(db)
+        if not remaining_loading:
+            ACTIVE_BERTH_SHIPMENT_ID = None
+            try_promote_heap_root(db, background_tasks, mode=DISPATCH_MODE)
+
+    background_tasks.add_task(manager.broadcast, {"event": "QUEUE_UPDATED"})
+    background_tasks.add_task(manager.broadcast, {
+        "event": "SYNC_MAP",
+        "commander": current_user.username,
+        "action": f"cancelled consignment TRK-{ship_id}",
+    })
+    return {"status": "deleted", "shipment_id": ship_id}
+
+
 @app.post("/api/ticketing/{ship_id}/divert_safe_port")
-def divert_to_nearest_safe_port(ship_id: int, data: dict, db: Session = Depends(get_db)):
+def divert_to_nearest_safe_port(
+    ship_id: int,
+    data: dict,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """Mid-voyage multi-target A* diversion to the lowest-cost reachable Safe Harbor."""
     ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
     if not ship:
         raise HTTPException(status_code=404, detail="Shipment not found")
+    _assert_ship_access(ship, current_user)
 
     lat = float(data.get("lat", 7.284))
     lng = float(data.get("lng", 125.681))
@@ -1140,7 +1466,13 @@ def divert_to_nearest_safe_port(ship_id: int, data: dict, db: Session = Depends(
 
 
 @app.post("/api/ticketing/{ship_id}/tactical_decision")
-def execute_tactical_decision(ship_id: int, data: dict, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def execute_tactical_decision(
+    ship_id: int,
+    data: dict,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """
     Unified 2D/3D Hazard Decision Engine:
     - PUSH: Deterministic RF weather speed-loss (+6h in DETERIORATING; vessel loss in CYCLONE IMMINENT)
@@ -1151,6 +1483,7 @@ def execute_tactical_decision(ship_id: int, data: dict, background_tasks: Backgr
     ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
     if not ship:
         raise HTTPException(status_code=404, detail="Shipment not found")
+    _assert_ship_access(ship, current_user)
 
     action = str(data.get("action", "PUSH")).upper()
     lat = float(data.get("lat", 7.284))
@@ -1207,6 +1540,7 @@ def execute_tactical_decision(ship_id: int, data: dict, background_tasks: Backgr
         delay_sim_ms = delay_hours * 60.0 * 60.0 * 500.0
         ship.total_duration_ms = float(ship.total_duration_ms) + delay_sim_ms
         ship.status = "Outbound"
+        ship.berth_cleared = True
         ship.storm_event_handled = True
         ship.storm_time = None
         db.add(models.SystemLog(
@@ -1262,6 +1596,7 @@ def execute_tactical_decision(ship_id: int, data: dict, background_tasks: Backgr
         ship.departure_time = datetime.utcnow()
         ship.total_duration_ms = rem_sim_ms
         ship.status = "Outbound"
+        ship.berth_cleared = True
         ship.storm_event_handled = True
         ship.storm_time = None
 
@@ -1302,6 +1637,7 @@ def execute_tactical_decision(ship_id: int, data: dict, background_tasks: Backgr
         ship.departure_time = datetime.utcnow()
         ship.total_duration_ms = rem_sim_ms
         ship.status = "Outbound"
+        ship.berth_cleared = True
         ship.storm_event_handled = True
         ship.storm_time = None
 
@@ -1326,12 +1662,18 @@ def execute_tactical_decision(ship_id: int, data: dict, background_tasks: Backgr
 
 # Inside main.py
 @app.post("/api/ticketing/{ship_id}/resolve_event")
-def resolve_ship_event(ship_id: int, data: dict, db: Session = Depends(get_db)):
+def resolve_ship_event(
+    ship_id: int,
+    data: dict,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
     if not ship: 
         raise HTTPException(status_code=404, detail="Ship not found")
-        
-    user = db.query(User).filter(User.username == data.get("username")).first()
+    _assert_ship_access(ship, current_user)
+
+    user = db.query(User).filter(User.id == ship.user_id).first() or current_user
     choice = data.get("choice")
     
     current_idx = data.get("current_index", 0)
@@ -1457,9 +1799,17 @@ def resolve_ship_event(ship_id: int, data: dict, db: Session = Depends(get_db)):
 
 # Inside main.py
 @app.post("/api/ticketing/{ship_id}/relaunch")
-def relaunch_shipment(ship_id: int, data: dict, db: Session = Depends(get_db)):
+def relaunch_shipment(
+    ship_id: int,
+    data: dict,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
-    user = db.query(User).filter(User.username == data.get("username")).first()
+    if not ship:
+        raise HTTPException(status_code=404, detail="Shipment not found")
+    _assert_ship_access(ship, current_user)
+    user = db.query(User).filter(User.id == ship.user_id).first() or current_user
     
     choice = data.get("choice") 
     current_idx = data.get("current_index", 0)
@@ -1530,9 +1880,18 @@ def relaunch_shipment(ship_id: int, data: dict, db: Session = Depends(get_db)):
     return {"status": ship.status, "reputation": user.reputation}
 
 @app.post("/api/ticketing/{ship_id}/arrive")
-def resolve_arrival(ship_id: int, data: dict, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def resolve_arrival(
+    ship_id: int,
+    data: dict,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
-    user = db.query(User).filter(User.username == data.get("username")).first()
+    if not ship:
+        raise HTTPException(status_code=404, detail="Shipment not found")
+    _assert_ship_access(ship, current_user)
+    user = db.query(User).filter(User.id == ship.user_id).first() or current_user
     
     if ship.status == "Arrived":
         return {"message": "Already processed"}
@@ -1557,7 +1916,13 @@ def resolve_arrival(ship_id: int, data: dict, background_tasks: BackgroundTasks,
     return {"status": "Arrived", "reputation": user.reputation}
 
 @app.post("/api/user/{username}/activate_booster")
-def activate_booster(username: str, data: dict, db: Session = Depends(get_db)):
+def activate_booster(
+    username: str,
+    data: dict,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _assert_username_access(username, current_user)
     user = db.query(User).filter(User.username == username).first()
     if not user:
         raise HTTPException(status_code=404, detail="Commander not found")
@@ -1771,7 +2136,12 @@ class WeatherOverride(BaseModel):
 
 # 🔥 UPDATED: Now saves to the permanent log database
 @app.post("/api/admin/weather/override")
-def set_weather_override(data: WeatherOverride, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def set_weather_override(
+    data: WeatherOverride,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_admin),
+):
     global ADMIN_WEATHER_OVERRIDE, ADMIN_OVERRIDE_EXPIRY, LAST_AUTO_RESTART_TIME
     
     ADMIN_WEATHER_OVERRIDE = data.state
@@ -1786,7 +2156,11 @@ def set_weather_override(data: WeatherOverride, background_tasks: BackgroundTask
         
     status = ADMIN_WEATHER_OVERRIDE if ADMIN_WEATHER_OVERRIDE else 'AUTO (Stochastic)'
     
-    new_log = models.SystemLog(event_type="CLIMATE", description=f"Global weather locked to: {status}")
+    new_log = models.SystemLog(
+        user_id=admin_user.id,
+        event_type="CLIMATE",
+        description=f"Global weather locked to: {status}",
+    )
     db.add(new_log)
     db.commit()
     
@@ -1805,7 +2179,13 @@ class AdminStormInject(BaseModel):
 
 
 @app.post("/api/admin/ticketing/{ship_id}/inject_storm")
-def admin_inject_vessel_storm(ship_id: int, data: AdminStormInject, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def admin_inject_vessel_storm(
+    ship_id: int,
+    data: AdminStormInject,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_admin),
+):
     """Enforces a deterministic storm intercept at an Admin-specified progress milestone (40%-70%) or immediately."""
     global ADMIN_WEATHER_OVERRIDE, ADMIN_OVERRIDE_EXPIRY
 
@@ -1833,6 +2213,7 @@ def admin_inject_vessel_storm(ship_id: int, data: AdminStormInject, background_t
     ship.status = "Outbound"
 
     db.add(models.SystemLog(
+        user_id=admin_user.id,
         event_type="CLIMATE",
         description=f"Admin injected {severity} storm front on TRK-{ship.id} ({ship.cargo_name}) at {milestone_label}."
     ))
@@ -1862,11 +2243,16 @@ def admin_inject_vessel_storm(ship_id: int, data: AdminStormInject, background_t
 
 # 🔥 NEW: Endpoint to fetch permanent logs for the Admin Dashboard
 @app.get("/api/admin/logs")
-def get_system_logs(db: Session = Depends(get_db), limit: int = 50):
+def get_system_logs(
+    db: Session = Depends(get_db),
+    limit: int = 50,
+    admin_user: User = Depends(require_admin),
+):
     logs = db.query(models.SystemLog).order_by(models.SystemLog.timestamp.desc()).limit(limit).all()
     return [
         {
-            "id": l.id, 
+            "id": l.id,
+            "user_id": l.user_id,
             "timestamp": l.timestamp.isoformat(), 
             "event_type": l.event_type, 
             "description": l.description
@@ -1874,15 +2260,14 @@ def get_system_logs(db: Session = Depends(get_db), limit: int = 50):
     ]
 
 @app.get("/api/admin/users")
-def get_all_users(db: Session = Depends(get_db)):
+def get_all_users(
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_admin),
+):
     users = db.query(User).all()
     result = []
     for u in users:
-        raw_role = getattr(u, "role", None)
-        if not raw_role or raw_role in ("commander", "instructor"):
-            normalized_role = "admin" if u.username == "admin" else "user"
-        else:
-            normalized_role = raw_role.lower()
+        normalized_role = normalize_role(getattr(u, "role", None), u.username)
         result.append({
             "id": u.id,
             "username": u.username,
@@ -1892,7 +2277,11 @@ def get_all_users(db: Session = Depends(get_db)):
     return result
 
 @app.post("/api/admin/users")
-def provision_user(data: AdminUserCreate, db: Session = Depends(get_db)):
+def provision_user(
+    data: AdminUserCreate,
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_admin),
+):
     if db.query(User).filter(User.username == data.username).first():
         raise HTTPException(status_code=400, detail="Username already exists")
 
@@ -1903,34 +2292,58 @@ def provision_user(data: AdminUserCreate, db: Session = Depends(get_db)):
         role=valid_role
     )
     db.add(new_user)
-    db.add(models.SystemLog(event_type="AUTH", description=f"New {valid_role} provisioned: {data.username}"))
+    db.flush()
+    db.add(models.SystemLog(
+        user_id=admin_user.id,
+        event_type="AUTH",
+        description=f"New {valid_role} provisioned: {data.username}",
+    ))
     db.commit()
     return {"message": "New User Provisioned"}
 
 @app.put("/api/admin/users/{user_id}")
-def update_user(user_id: int, data: AdminUserUpdate, db: Session = Depends(get_db)):
+def update_user(
+    user_id: int,
+    data: AdminUserUpdate,
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_admin),
+):
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
     if data.role and data.role.lower() in ("user", "admin"):
         user.role = data.role.lower()
-    db.add(models.SystemLog(event_type="AUTH", description=f"Role updated to {user.role} for user: {user.username}"))
+    db.add(models.SystemLog(
+        user_id=admin_user.id,
+        event_type="AUTH",
+        description=f"Role updated to {user.role} for user: {user.username}",
+    ))
     db.commit()
     return {"message": "User Role Updated"}
 
 @app.delete("/api/admin/users/{user_id}")
-def purge_user(user_id: int, db: Session = Depends(get_db)):
+def purge_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_admin),
+):
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    if user.id == admin_user.id:
+        raise HTTPException(status_code=400, detail="Cannot delete your own active admin account")
 
     # Cascade: Remove all associated shipments first
     db.query(Shipment).filter(Shipment.user_id == user.id).delete()
 
     deleted_name = user.username
     db.delete(user)
-    db.add(models.SystemLog(event_type="AUTH", description=f"User deleted: {deleted_name}"))
+    db.add(models.SystemLog(
+        user_id=admin_user.id,
+        event_type="AUTH",
+        description=f"User deleted: {deleted_name}",
+    ))
     db.commit()
     return {"message": "User Deleted"}
 
