@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import './Profile.css'; 
-
-const API_BASE = 'http://localhost:8000/api';
+import { API_BASE, authFetch, clearAuthSession } from '../../lib/api';
+import './Profile.css';
 
 const Profile = ({ onClose, username }) => {
   const navigate = useNavigate();
@@ -45,7 +44,7 @@ const Profile = ({ onClose, username }) => {
     }
 
     try {
-      const response = await fetch(`${API_BASE}/user/${username}/password`, {
+      const response = await authFetch(`${API_BASE}/user/${username}/password`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
@@ -74,7 +73,7 @@ const Profile = ({ onClose, username }) => {
     setMessage("");
 
     try {
-      const response = await fetch(`${API_BASE}/user/${username}`, {
+      const response = await authFetch(`${API_BASE}/user/${username}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password: deletePassword }),
@@ -83,7 +82,7 @@ const Profile = ({ onClose, username }) => {
       const data = await response.json();
 
       if (response.ok) {
-        localStorage.removeItem('username');
+        clearAuthSession();
         localStorage.removeItem('token');
         onClose();
         navigate('/'); // Redirect to landing page or login

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { API_BASE, authFetch } from '../../lib/api';
 import { 
   Navigation, Target, Circle, ShieldAlert, Route, Clock, 
   Flame, RotateCcw, Anchor, ChevronLeft, CalendarClock, Settings2
@@ -211,7 +212,7 @@ const PassagePlannerWidget = ({ onRouteCalculated, onClearRoute }) => {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 3500);
 
-      const response = await fetch('http://127.0.0.1:8000/api/v1/routing/passage-plan', {
+      const response = await authFetch(`${API_BASE}/v1/routing/passage-plan`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),

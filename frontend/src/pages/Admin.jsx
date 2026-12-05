@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { API_BASE, authFetch, clearAuthSession, getAccessToken } from '../lib/api';
 import { MapContainer, TileLayer, Marker, Popup, Polyline } from 'react-leaflet';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import {
@@ -24,7 +25,7 @@ import {
 } from 'lucide-react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import WeatherHUD from './WeatherHUD';
+import WeatherHUD from '../components/simulation/WeatherHUD';
 import './Admin.css';
 
 // --- OVERWATCH MAP HELPERS ---
@@ -169,7 +170,12 @@ const Admin = () => {
 
   // Auth Guard
   useEffect(() => {
+    const token = getAccessToken();
     const currentUser = localStorage.getItem('username');
+    if (!token || !currentUser) {
+      navigate('/');
+      return;
+    }
     if (currentUser !== 'admin' && localStorage.getItem('role') !== 'admin') {
       navigate('/dashboard');
     }
@@ -214,11 +220,11 @@ const Admin = () => {
   const fetchData = async () => {
     try {
       // 1. Fetch Users
-      const resUsers = await fetch('http://127.0.0.1:8000/api/admin/users');
+      const resUsers = await authFetch(`${API_BASE}/admin/users`);
       if (resUsers.ok) setUsers(await resUsers.json());
 
       // 2. Fetch Active Ships
-      const resShips = await fetch('http://127.0.0.1:8000/api/admin/ticketing/active');
+      const resShips = await authFetch(`${API_BASE}/admin/ticketing/active`);
       if (resShips.ok) {
         const ships = await resShips.json();
         const mappedShips = ships.map((s) => {
@@ -238,18 +244,18 @@ const Admin = () => {
       }
 
       // 3. Fetch Permanent System Logs
-      const resLogs = await fetch('http://127.0.0.1:8000/api/admin/logs');
+      const resLogs = await authFetch(`${API_BASE}/admin/logs`);
       if (resLogs.ok) setSystemLogs(await resLogs.json());
 
       // 4. Fetch Live Weather State
-      const resWeather = await fetch('http://127.0.0.1:8000/api/analytics/weather');
+      const resWeather = await authFetch(`${API_BASE}/analytics/weather`);
       if (resWeather.ok) {
         const weatherData = await resWeather.json();
         setActiveWeatherOverride(weatherData.admin_override);
       }
 
       // 5. Fetch Live ML Telemetry & Active WebSocket Connections from Forecast Endpoint
-      const resForecast = await fetch('http://127.0.0.1:8000/api/analytics/forecast');
+      const resForecast = await authFetch(`${API_BASE}/analytics/forecast`);
       if (resForecast.ok) {
         const forecastJson = await resForecast.json();
         if (forecastJson.ml_telemetry) {
@@ -276,8 +282,7 @@ const Admin = () => {
   }, []);
 
   const handleLogout = () => {
-    localStorage.removeItem('username');
-    localStorage.removeItem('role');
+    clearAuthSession();
     navigate('/');
   };
 
@@ -291,7 +296,7 @@ const Admin = () => {
 
   const handleWeatherOverride = async (state, duration) => {
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/admin/weather/override', {
+      const res = await authFetch(`${API_BASE}/admin/weather/override`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ state: state, duration_minutes: duration })
@@ -316,7 +321,7 @@ const Admin = () => {
     }
 
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/admin/ticketing/${targetRawId}/inject_storm`, {
+      const res = await authFetch(`${API_BASE}/admin/ticketing/${targetRawId}/inject_storm`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -367,8 +372,8 @@ const Admin = () => {
     try {
       const endpoint =
         modalMode === 'create'
-          ? 'http://127.0.0.1:8000/api/admin/users'
-          : `http://127.0.0.1:8000/api/admin/users/${editId}`;
+          ? `${API_BASE}/admin/users`
+          : `${API_BASE}/admin/users/${editId}`;
       const method = modalMode === 'create' ? 'POST' : 'PUT';
 
       const body =
@@ -376,7 +381,7 @@ const Admin = () => {
           ? { username, password, role }
           : { role };
 
-      const res = await fetch(endpoint, {
+      const res = await authFetch(endpoint, {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
@@ -396,7 +401,7 @@ const Admin = () => {
   const handleDelete = async (id, name) => {
     if (!window.confirm(`Are you sure you want to delete user ${name}?`)) return;
     try {
-      await fetch(`http://127.0.0.1:8000/api/admin/users/${id}`, { method: 'DELETE' });
+      await authFetch(`${API_BASE}/admin/users/${id}`, { method: 'DELETE' });
       fetchData();
     } catch {
       alert('Failed to delete user.');

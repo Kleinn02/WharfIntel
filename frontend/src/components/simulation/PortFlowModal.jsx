@@ -1,6 +1,7 @@
 // frontend/src/pages/PortFlowModal.jsx
 import React, { useState, useEffect, useMemo } from 'react';
-import PortClearance3D from '../pages/PortClearance3D';
+import { API_BASE, authFetch, buildWsUrl } from '../../lib/api';
+import PortClearance3D from './PortClearance3D';
 import './PortFlowModal.css';
 
 const TICKETS = [
@@ -395,8 +396,8 @@ const PortFlowModal = ({
   const fetchLiveQueue = async (overrideMode) => {
     const modeToUse = overrideMode || dispatchMode;
     try {
-      const res = await fetch(
-        `http://localhost:8000/api/ticketing/terminal_queue?dispatch_mode=${modeToUse}`
+      const res = await authFetch(
+        `${API_BASE}/ticketing/terminal_queue?dispatch_mode=${modeToUse}`
       );
       if (res.ok) {
         const data = await res.json();
@@ -417,8 +418,8 @@ const PortFlowModal = ({
   const triggerQueueTick = async (overrideMode) => {
     const modeToUse = overrideMode || dispatchMode;
     try {
-      await fetch(
-        `http://localhost:8000/api/ticketing/terminal_queue/tick?dispatch_mode=${modeToUse}`,
+      await authFetch(
+        `${API_BASE}/ticketing/terminal_queue/tick?dispatch_mode=${modeToUse}`,
         { method: 'POST' }
       );
     } catch (e) {
@@ -440,7 +441,7 @@ const PortFlowModal = ({
   }, [activeStep, shipId, dispatchMode]);
 
   useEffect(() => {
-    const ws = new WebSocket('ws://localhost:8000/ws/simulation');
+    const ws = new WebSocket(buildWsUrl('/ws/simulation'));
     ws.onmessage = (event) => {
       try {
         const data = JSON.parse(event.data);
@@ -514,8 +515,8 @@ const PortFlowModal = ({
     setIsSkippingCutoff(true);
     try {
       const rawId = shipment.rawId || String(shipId).replace('TRK-', '');
-      await fetch(
-        `http://localhost:8000/api/ticketing/${rawId}/skip_cutoff?dispatch_mode=${dispatchMode}`,
+      await authFetch(
+        `${API_BASE}/ticketing/${rawId}/skip_cutoff?dispatch_mode=${dispatchMode}`,
         { method: 'POST' }
       );
       await fetchLiveQueue(dispatchMode);

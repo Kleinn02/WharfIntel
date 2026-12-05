@@ -17,7 +17,7 @@ import {
   AlertCircle,
   Navigation
 } from 'lucide-react';
-import AuthPage from './AuthPage';
+import AuthPage from '../components/auth/AuthPage';
 import './LandingPage.css';
 
 const LandingPage = () => {

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { API_BASE, authFetch, clearAuthSession } from '../lib/api';
 import { 
   Ship, 
   MapPin, 
@@ -18,7 +19,8 @@ import {
 } from 'lucide-react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import './Dashboard.css'; 
+import './Dashboard.css';
+import './Admin.css';
 import { Area, AreaChart, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { 
   MapContainer, 
@@ -32,10 +34,10 @@ import {
   Tooltip as LeafletTooltip 
 } from 'react-leaflet';
 import MarkerClusterGroup from 'react-leaflet-cluster';
-import LiveWeatherWidget from './LiveWeatherWidget'; 
-import Profile from './Profile';
-import VesselTelemetryModal from './VesselTelemetryModal';
-import PassagePlannerWidget from './PassagePlannerWidget';
+import LiveWeatherWidget from '../components/dashboard/LiveWeatherWidget';
+import Profile from '../components/auth/Profile';
+import VesselTelemetryModal from '../components/dashboard/VesselTelemetryModal';
+import PassagePlannerWidget from '../components/dashboard/PassagePlannerWidget';
 
 // --- MATH HELPER: HAVERSINE DISTANCE ---
 const calculateDistanceNM = (lat1, lon1, lat2, lon2) => {
@@ -339,17 +341,17 @@ const Dashboard = () => {
   useEffect(() => {
     const fetchAllData = async () => {
       try {
-        const vesselRes = await fetch('http://127.0.0.1:8000/api/vessels/active');
+        const vesselRes = await authFetch(`${API_BASE}/vessels/active`);
         if (vesselRes.ok) setVessels(await vesselRes.json());
 
-        const forecastRes = await fetch('http://127.0.0.1:8000/api/analytics/forecast');
+        const forecastRes = await authFetch(`${API_BASE}/analytics/forecast`);
         if (forecastRes.ok) {
           const data = await forecastRes.json();
           setForecastData(data.forecast);
           setRiskTrend(data.risk_trend);
         }
 
-        const zonesRes = await fetch('http://127.0.0.1:8000/api/analytics/congestion_zones');
+        const zonesRes = await authFetch(`${API_BASE}/analytics/congestion_zones`);
         if (zonesRes.ok) setCongestionZones(await zonesRes.json());
 
       } catch (error) {
@@ -450,7 +452,7 @@ const Dashboard = () => {
   }, [selectedWeatherLocation]);
 
   const handleSignOut = () => {
-    localStorage.removeItem('username'); 
+    clearAuthSession();
     setShowLogout(false);
     navigate('/');
   };
@@ -560,37 +562,26 @@ const Dashboard = () => {
       )}
 
       {showLogout && (
-        <div className="logout-overlay session-confirm-overlay" onClick={() => setShowLogout(false)}>
-          <section
-            className="logout-modal command-center-logout session-confirm-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="dashboard-signout-title"
-            aria-describedby="dashboard-signout-description"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <span className="session-confirm-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none">
-                <path d="M10 17l5-5-5-5M15 12H3m9-8h6a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-6" />
-              </svg>
-            </span>
-            <h3 id="dashboard-signout-title">Sign out of WharfIntel?</h3>
-            <p id="dashboard-signout-description">
-              You are signed in as <strong>{currentUsername}</strong>. Any unsaved dashboard progress will be lost.
-            </p>
-            <span className="session-confirm-badge"><i /> Active session · Command Center</span>
-            <div className="session-confirm-actions">
-              <button type="button" className="session-confirm-cancel" onClick={() => setShowLogout(false)}>
-                Stay signed in
-              </button>
-              <button type="button" className="session-confirm-action" onClick={handleSignOut}>
-                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <path d="M10 17l5-5-5-5M15 12H3m9-8h6a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-6" />
-                </svg>
-                Sign out
+        <div className="modal-overlay" onClick={() => setShowLogout(false)}>
+          <div className="admin-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="admin-modal-header">
+              <h2>Log Out</h2>
+              <button type="button" className="modal-close-btn" onClick={() => setShowLogout(false)}>
+                <X size={16} />
               </button>
             </div>
-          </section>
+            <p className="admin-invite-description">
+              Are you sure you want to log out of your account?
+            </p>
+            <div className="admin-modal-actions">
+              <button type="button" className="btn-secondary-slate" onClick={() => setShowLogout(false)}>
+                Cancel
+              </button>
+              <button type="button" className="btn-danger-flat" onClick={handleSignOut}>
+                Confirm Log Out
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
