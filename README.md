@@ -3,8 +3,8 @@
 **WharfIntel** is a full-stack Web-GIS maritime export logistics simulator and predictive port operations platform designed around the Panabo / Davao Gulf to ASEAN (BIMP-EAGA) shipping corridor. It helps logistics operators and administrators simulate, route, schedule, and monitor multimodal cargo exports under live weather and port congestion conditions.
 
 > **IT 415 Final Project** — Davao del Norte State College (Institute of Computing)  
-> **Live Frontend (Vercel):** `<REPLACE_WITH_VERCEL_URL>`  
-> **Live Backend API (Railway):** `<REPLACE_WITH_RAILWAY_URL>`  
+> **Live Frontend (Vercel):** https://wharf-intel.vercel.app  
+> **Live Backend API (Railway):** https://wharfintel-production.up.railway.app  
 > **Repository:** https://github.com/Kleinn02/WharfIntel
 
 ---
