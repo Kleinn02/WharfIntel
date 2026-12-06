@@ -1,19 +1,18 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CheckCircle2, AlertTriangle, Clock, Play, FastForward, Zap, X, ArrowLeft, ChevronDown, Radio, Bell, Compass, Activity, Shield, Box, Server, Layers, Globe, Anchor, Monitor, Headphones, GitBranch, MessageSquare } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Clock, Play, FastForward, Zap, X, ArrowLeft, ChevronDown, Radio, Bell, Compass, Activity, Shield, Box, Server, Layers, Globe, Anchor, Monitor, Headphones, GitBranch, MessageSquare, Pencil, Trash2, Lock } from 'lucide-react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import './Simulation.css';
-import VesselHelm3D from './VesselHelm3D'; // 🔥 3D Ship Practice Simulator
-import TruckHaul3D from './TruckHaul3D'; // 🔥 NEW: 3D Inland Truck Simulator
-import PortFlowModal from './PortFlowModal'; // 🎫 Phase B: PCS/TOS 5-Ticket Clearance Workflow
-import PortTerminal3D from './PortTerminal3D'; // 🏗️ Phase C: 3D Quayside & Gantry Crane Loading Simulation
-import VoyageDebriefModal from './VoyageDebriefModal'; // 📊 Phase D: POD Arrival & LMS Analytics Debrief Modal
-import WeatherHUD from './WeatherHUD'; // 🔥 Add this line
+import './Admin.css';
+import { API_BASE, authFetch, buildWsUrl } from '../lib/api';
+import VesselHelm3D from '../components/simulation/VesselHelm3D'; // 🔥 3D Ship Practice Simulator
+import TruckHaul3D from '../components/simulation/TruckHaul3D'; // 🔥 NEW: 3D Inland Truck Simulator
+import PortFlowModal from '../components/simulation/PortFlowModal'; // 🎫 Phase B: PCS/TOS 5-Ticket Clearance Workflow
+import PortTerminal3D from '../components/simulation/PortTerminal3D'; // 🏗️ Phase C: 3D Quayside & Gantry Crane Loading Simulation
+import WeatherHUD from '../components/simulation/WeatherHUD'; // 🔥 Add this line
 import { MapContainer, TileLayer, Marker, Popup, Polyline, Tooltip, useMap, useMapEvents } from 'react-leaflet';
-import TopHUD from './TopHUD';
-
-const API_BASE = 'http://localhost:8000/api';
+import TopHUD from '../components/simulation/TopHUD';
 
 const PORT_DATABASE = {
   Local: ["Panabo Wharf", "Davao City Port"],
@@ -239,7 +238,6 @@ const Simulation = () => {
   const [truckSimEvent, setTruckSimEvent] = useState(null); // 🔥 Tracks active 3D Truck Haul
   const [portFlowEvent, setPortFlowEvent] = useState(null); // 🎫 Tracks active PortFlow Clearance Modal
   const [craneSimEvent, setCraneSimEvent] = useState(null); // 🏗️ Tracks active 3D Quayside Crane Loading
-  const [debriefEvent, setDebriefEvent] = useState(null); // 📊 Tracks Phase D Post-Voyage Analytics Debrief Modal
   const [ticketForm, setTicketForm] = useState({
     cargo: 'Cavendish Bananas',
     weight: '25000',
@@ -248,7 +246,8 @@ const Simulation = () => {
     scale: 'Global',
     incoterm: 'CIF',
     teuCount: 1
-  });  
+  });
+  const [editingShipment, setEditingShipment] = useState(null);  
   const [selectedTrackingId, setSelectedTrackingId] = useState(null);
   const [flyTarget, setFlyTarget] = useState(null);
   const [isAutoFollow, setIsAutoFollow] = useState(false); // 🔥 AUTO Camera State
@@ -355,7 +354,7 @@ const Simulation = () => {
 
   // 🔥 MULTIPLAYER WEBSOCKET LISTENER
   useEffect(() => {
-    const ws = new WebSocket('ws://localhost:8000/ws/simulation');
+    const ws = new WebSocket(buildWsUrl('/ws/simulation'));
     
     ws.onopen = () => console.log('🌐 Connected to Global Multiplayer Server');
     
@@ -519,12 +518,6 @@ const Simulation = () => {
       });
     } else if (savedStage === 'OCEAN_TRANSIT') {
       setAssessmentConfig({ event: shipObj, type: 'PUSH', health });
-    } else if (savedStage === 'VOYAGE_DEBRIEF') {
-      setDebriefEvent({
-        event: shipObj,
-        health,
-        initialHealth: 100
-      });
     } else {
       // Default initial stage: Hinterland Truck Haul
       setTruckSimEvent({ event: shipObj, health });
@@ -537,11 +530,11 @@ const Simulation = () => {
     try {
       // 1. If merely Queued, force promotion to Berth 02 via cut-off skip
       if (shipObj.status === 'Queued') {
-        await fetch(`${API_BASE}/ticketing/${shipObj.rawId}/skip_cutoff?dispatch_mode=${dispatchMode}`, { method: 'POST' });
+        await authFetch(`${API_BASE}/ticketing/${shipObj.rawId}/skip_cutoff?dispatch_mode=${dispatchMode}`, { method: 'POST' });
       }
       
       // 2. Release Berth (Backend clears it from heap and marks as 'Outbound')
-      await fetch(`${API_BASE}/ticketing/${shipObj.rawId}/release_berth`, { method: 'POST' });
+      await authFetch(`${API_BASE}/ticketing/${shipObj.rawId}/release_berth`, { method: 'POST' });
 
       // 3. Snap timeline directly to the DAVAO_PORT sea departure waypoint index
       const wps = shipObj.waypoints || [];
@@ -604,12 +597,12 @@ const Simulation = () => {
       // 1. Ensure Queued cohort members are promoted if Berth 02 is available
       for (const shipObj of eligibleShipments) {
         if (shipObj.status === 'Queued') {
-          await fetch(`${API_BASE}/ticketing/${shipObj.rawId}/skip_cutoff`, { method: 'POST' });
+          await authFetch(`${API_BASE}/ticketing/${shipObj.rawId}/skip_cutoff`, { method: 'POST' });
         }
       }
 
       // 2. Verify whether this batch actually holds Berth 02 before sailing
-      const checkRes = await fetch(`${API_BASE}/ticketing/terminal_queue`);
+      const checkRes = await authFetch(`${API_BASE}/ticketing/terminal_queue`);
       const checkData = checkRes.ok ? await checkRes.json() : null;
       const berthHoldingIds = new Set(checkData?.active_berth?.ship_ids || []);
       const readyToSail = eligibleShipments.filter(
@@ -628,7 +621,7 @@ const Simulation = () => {
       }
 
       // 3. Atomic batch berth release via lead shipment
-      await fetch(
+      await authFetch(
         `${API_BASE}/ticketing/${readyToSail[0].rawId}/release_berth?release_batch=true`,
         { method: 'POST' }
       );
@@ -859,7 +852,7 @@ const Simulation = () => {
   // --- API & DATA FETCHING (Read-only berth/batch status for 2D map; heap managed in 3D PortFlowModal) ---
   const fetchTerminalQueue = async () => {
     try {
-      const qRes = await fetch(`${API_BASE}/ticketing/terminal_queue`);
+      const qRes = await authFetch(`${API_BASE}/ticketing/terminal_queue`);
       if (qRes.ok) {
         const qData = await qRes.json();
         setTerminalQueueData({
@@ -875,7 +868,7 @@ const Simulation = () => {
 
   const handleYieldBerth = async (rawId, shipLabel) => {
     try {
-      const res = await fetch(`${API_BASE}/ticketing/${rawId}/yield_berth`, { method: 'POST' });
+      const res = await authFetch(`${API_BASE}/ticketing/${rawId}/yield_berth`, { method: 'POST' });
       if (res.ok) {
         addTerminalLog(`> QUAYSIDE: ${shipLabel} yielded Berth 02 and returned to Min-Heap Queue.`, 'warning');
         setNotification({
@@ -895,13 +888,13 @@ const Simulation = () => {
     fetchTerminalQueue();
     if (userId === 'GUEST') return;
     try {
-      const profRes = await fetch(`${API_BASE}/user/${userId}/profile`);
+      const profRes = await authFetch(`${API_BASE}/user/${userId}/profile`);
       if (profRes.ok) {
         const data = await profRes.json();
         setResources({ reputation: data.reputation });
       }
       
-      const shipRes = await fetch(`${API_BASE}/admin/ticketing/active?username=${userId}`);
+      const shipRes = await authFetch(`${API_BASE}/admin/ticketing/active?username=${userId}`);
       if (shipRes.ok) {
         const ships = await shipRes.json();
         const mappedShips = ships.map(s => {
@@ -929,6 +922,7 @@ const Simulation = () => {
             eventHandled: s.storm_event_handled,
             shelterCount: s.shelter_count,
             stormTime: s.storm_time ? new Date(s.storm_time).getTime() : null,
+            berthCleared: Boolean(s.berth_cleared),
             cargoHealth: s.cargo_health,
             lastSegment: 0,
             timeOffset: Number(localStorage.getItem(`offset_${shipId}`)) || 0, 
@@ -988,7 +982,7 @@ const Simulation = () => {
           return next;
         });
         changeShipSpeed(ship.id, 0);
-        fetch(`${API_BASE}/ticketing/${ship.rawId}/tactical_decision`, {
+        authFetch(`${API_BASE}/ticketing/${ship.rawId}/tactical_decision`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'GROUNDING' })
@@ -1066,7 +1060,7 @@ const Simulation = () => {
           };
 
           setActiveExports(prev => prev.map(s => s.id === ship.id ? gatedShip : s));
-          fetch(`${API_BASE}/ticketing/${ship.rawId}/gate_in`, { method: 'POST' })
+          authFetch(`${API_BASE}/ticketing/${ship.rawId}/gate_in`, { method: 'POST' })
             .then(() => fetchTerminalQueue())
             .catch(() => {});
 
@@ -1108,7 +1102,7 @@ const Simulation = () => {
     localStorage.removeItem(`wharf_abandoned_${ship.id}`);
     setActiveExports(prev => prev.map(s => s.id === ship.id ? { ...s, status: 'Arrived' } : s));
     try {
-      const res = await fetch(`${API_BASE}/ticketing/${ship.rawId}/arrive`, {
+      const res = await authFetch(`${API_BASE}/ticketing/${ship.rawId}/arrive`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: userId })
@@ -1166,7 +1160,7 @@ const Simulation = () => {
     };
 
     try {
-      const res = await fetch(`${API_BASE}/ticketing/create`, {
+      const res = await authFetch(`${API_BASE}/ticketing/create`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -1190,7 +1184,7 @@ const Simulation = () => {
         addTerminalLog(`> OUTBOUND: ${ticketForm.cargo} [${payload.incoterm} • ${payload.teu_count} TEU • ${payload.weight_kg.toLocaleString()} kg] dispatched to ${ticketForm.destination}${astarInfo}.`, 'highlight');
         setTicketForm({ cargo: '', weight: '1500', destination: '', type: 'Perishable (Food)', scale: 'Global', incoterm: 'CIF', teuCount: 1 });
         
-        const newShipsRes = await fetch(`${API_BASE}/admin/ticketing/active?username=${userId}`);
+        const newShipsRes = await authFetch(`${API_BASE}/admin/ticketing/active?username=${userId}`);
         await newShipsRes.json();
       } else {
         const errorData = await res.json();
@@ -1198,6 +1192,73 @@ const Simulation = () => {
       }
     } catch (e) { 
       setNotification({ title: 'Connection Lost', message: 'Cannot reach FastAPI backend. Is your server running?', type: 'error' });
+    }
+  };
+
+  const openEditShipmentModal = (ship) => {
+    setEditingShipment({
+      rawId: ship.rawId,
+      id: ship.id,
+      cargo_name: ship.cargo || '',
+      weight_kg: Number(ship.weightKg) || 5000,
+      teu_count: Number(ship.teu_count) || 1,
+      incoterm: ship.incoterm || 'CIF',
+      destination_country: ship.destination || '',
+      scale: ship.cargoType || 'Global',
+      category: ship.category || 'Standard'
+    });
+  };
+
+  const handleUpdateShipment = async (e) => {
+    e.preventDefault();
+    if (!editingShipment) return;
+    try {
+      const res = await authFetch(`${API_BASE}/ticketing/${editingShipment.rawId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cargo_name: editingShipment.cargo_name,
+          weight_kg: Number(editingShipment.weight_kg),
+          teu_count: Number(editingShipment.teu_count),
+          incoterm: editingShipment.incoterm,
+          destination_country: editingShipment.destination_country,
+          scale: editingShipment.scale,
+          category: editingShipment.category
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setNotification({ title: 'Update Failed', message: data.detail || 'Unable to update consignment.', type: 'error' });
+        return;
+      }
+      localStorage.setItem(`wharf_weight_${editingShipment.id}`, String(editingShipment.weight_kg));
+      localStorage.setItem(`wharf_teu_${editingShipment.id}`, String(editingShipment.teu_count));
+      localStorage.setItem(`wharf_incoterm_${editingShipment.id}`, String(editingShipment.incoterm));
+      addTerminalLog(`> UPDATED: Consignment ${editingShipment.id} manifest saved (${editingShipment.cargo_name} -> ${editingShipment.destination_country}).`, 'highlight');
+      setNotification({ title: 'CONSIGNMENT UPDATED', message: `${editingShipment.id} manifest changes saved.`, type: 'success' });
+      setEditingShipment(null);
+      await fetchGameState();
+    } catch (err) {
+      setNotification({ title: 'Update Failed', message: 'Unable to reach backend server.', type: 'error' });
+    }
+  };
+
+  const handleDeleteShipment = async (ship) => {
+    if (!window.confirm(`Cancel and delete consignment ${ship.id} (${ship.cargo})?`)) return;
+    try {
+      const res = await authFetch(`${API_BASE}/ticketing/${ship.rawId}`, { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setNotification({ title: 'Delete Failed', message: data.detail || 'Unable to cancel consignment.', type: 'error' });
+        return;
+      }
+      if (selectedTrackingId === ship.id) setSelectedTrackingId(null);
+      addTerminalLog(`> CANCELLED: Consignment ${ship.id} (${ship.cargo}) deleted from fleet.`, 'warning');
+      setNotification({ title: 'CONSIGNMENT CANCELLED', message: `${ship.id} removed successfully.`, type: 'success' });
+      await fetchTerminalQueue();
+      await fetchGameState();
+    } catch (err) {
+      setNotification({ title: 'Delete Failed', message: 'Unable to reach backend server.', type: 'error' });
     }
   };
 
@@ -1232,7 +1293,7 @@ const Simulation = () => {
 
     try {
       const endpoint = (choice === 'REROUTE' || choice === 'WAIT') ? 'relaunch' : 'resolve_event';
-      const res = await fetch(`${API_BASE}/ticketing/${activeEvent.rawId}/${endpoint}`, {
+      const res = await authFetch(`${API_BASE}/ticketing/${activeEvent.rawId}/${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
@@ -1640,37 +1701,127 @@ const Simulation = () => {
       )}
 
       {showExitModal && (
-        <div className="modal-overlay session-confirm-overlay" onClick={() => setShowExitModal(false)}>
-          <section
-            className="confirmation-modal simulation-exit-modal session-confirm-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="simulation-exit-title"
-            aria-describedby="simulation-exit-description"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <span className="session-confirm-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none">
-                <path d="M10 17l5-5-5-5M15 12H3m9-8h6a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-6" />
-              </svg>
-            </span>
-            <h3 id="simulation-exit-title">Leave the simulation?</h3>
-            <p id="simulation-exit-description">
-              You are signed in as <strong>{userId}</strong>. Return to the Command Center?
-            </p>
-            <span className="session-confirm-badge"><i /> Active session · Simulation workspace</span>
-            <div className="session-confirm-actions">
-              <button type="button" className="session-confirm-cancel" onClick={() => setShowExitModal(false)}>
-                Stay in simulation
-              </button>
-              <button type="button" className="session-confirm-action" onClick={() => navigate('/dashboard')}>
-                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <path d="M10 17l5-5-5-5M15 12H3m9-8h6a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-6" />
-                </svg>
-                Exit simulation
+        <div className="modal-overlay" onClick={() => setShowExitModal(false)}>
+          <div className="admin-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="admin-modal-header">
+              <h2>Log Out</h2>
+              <button type="button" className="modal-close-btn" onClick={() => setShowExitModal(false)}>
+                <X size={16} />
               </button>
             </div>
-          </section>
+            <p className="admin-invite-description">
+              Are you sure you want to log out of your account?
+            </p>
+            <div className="admin-modal-actions">
+              <button type="button" className="btn-secondary-slate" onClick={() => setShowExitModal(false)}>
+                Cancel
+              </button>
+              <button type="button" className="btn-danger-flat" onClick={() => navigate('/dashboard')}>
+                Confirm Log Out
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editingShipment && (
+        <div className="modal-overlay" onClick={() => setEditingShipment(null)}>
+          <div className="admin-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="admin-modal-header">
+              <h2>Edit Consignment {editingShipment.id}</h2>
+              <button type="button" className="modal-close-btn" onClick={() => setEditingShipment(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleUpdateShipment} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div className="form-group">
+                <label>Cargo Name</label>
+                <input
+                  type="text"
+                  className="modern-input"
+                  value={editingShipment.cargo_name}
+                  onChange={(e) => setEditingShipment({ ...editingShipment, cargo_name: e.target.value })}
+                  required
+                />
+              </div>
+              <div className="form-row">
+                <div className="form-group" style={{ flex: 1 }}>
+                  <label>Gross Weight (kg)</label>
+                  <input
+                    type="number"
+                    min={100}
+                    className="modern-input"
+                    value={editingShipment.weight_kg}
+                    onChange={(e) => setEditingShipment({ ...editingShipment, weight_kg: Number(e.target.value) })}
+                    required
+                  />
+                </div>
+                <div className="form-group" style={{ flex: 1 }}>
+                  <label>TEU / Hold Slots</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    className="modern-input"
+                    value={editingShipment.teu_count}
+                    onChange={(e) => setEditingShipment({ ...editingShipment, teu_count: Number(e.target.value) })}
+                    required
+                  />
+                </div>
+              </div>
+              <div className="form-row">
+                <div className="form-group" style={{ flex: 1 }}>
+                  <label>Incoterm</label>
+                  <select
+                    className="modern-select"
+                    value={editingShipment.incoterm}
+                    onChange={(e) => setEditingShipment({ ...editingShipment, incoterm: e.target.value })}
+                  >
+                    <option value="EXW">EXW</option>
+                    <option value="FOB">FOB</option>
+                    <option value="CIF">CIF</option>
+                    <option value="DDP">DDP</option>
+                  </select>
+                </div>
+                <div className="form-group" style={{ flex: 1 }}>
+                  <label>Scale</label>
+                  <select
+                    className="modern-select"
+                    value={editingShipment.scale}
+                    onChange={(e) => {
+                      const nextScale = e.target.value;
+                      const firstDest = (PORT_DATABASE[nextScale] || [])[0] || editingShipment.destination_country;
+                      setEditingShipment({ ...editingShipment, scale: nextScale, destination_country: firstDest });
+                    }}
+                  >
+                    <option value="Local">Local</option>
+                    <option value="National">National</option>
+                    <option value="Global">Global</option>
+                  </select>
+                </div>
+              </div>
+              <div className="form-group">
+                <label>Destination Port</label>
+                <select
+                  className="modern-select"
+                  value={editingShipment.destination_country}
+                  onChange={(e) => setEditingShipment({ ...editingShipment, destination_country: e.target.value })}
+                >
+                  {(PORT_DATABASE[editingShipment.scale] || []).map((port) => (
+                    <option key={port} value={port}>{port}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="admin-modal-actions">
+                <button type="button" className="btn-secondary-slate" onClick={() => setEditingShipment(null)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn-launch-sim" style={{ width: 'auto', padding: '10px 18px' }}>
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 
@@ -1714,7 +1865,7 @@ const Simulation = () => {
               const newOffset = targetElapsed - (Date.now() - activeShip.startTime);
               localStorage.setItem(`offset_${activeShip.id}`, newOffset.toString());
 
-              fetch(`${API_BASE}/ticketing/${activeShip.rawId}/gate_in`, { method: 'POST' })
+              authFetch(`${API_BASE}/ticketing/${activeShip.rawId}/gate_in`, { method: 'POST' })
                 .then((res) => res.json())
                 .then((data) => {
                   fetchTerminalQueue();
@@ -1809,7 +1960,7 @@ const Simulation = () => {
                 );
 
                 try {
-                  await fetch(`${API_BASE}/ticketing/${rootShip.rawId}/release_berth?release_batch=true`, {
+                  await authFetch(`${API_BASE}/ticketing/${rootShip.rawId}/release_berth?release_batch=true`, {
                     method: 'POST'
                   });
                 } catch (err) {
@@ -1913,7 +2064,7 @@ const Simulation = () => {
 
               // Release terminal berth lock for all batch consignments
               craneBatch.forEach((bShip) => {
-                fetch(`${API_BASE}/ticketing/${bShip.rawId}/release_berth`, { method: 'POST' });
+                authFetch(`${API_BASE}/ticketing/${bShip.rawId}/release_berth`, { method: 'POST' });
               });
 
               // Launch 3D Ocean Vessel Practice Stage anchored to the Root (#1) vessel with full batch attached
@@ -1955,7 +2106,7 @@ const Simulation = () => {
             if (result?.outcome === 'GROUNDING') {
               setAssessmentConfig(null);
               changeShipSpeed(activeShip.id, 0);
-              await fetch(`${API_BASE}/ticketing/${activeShip.rawId}/tactical_decision`, {
+              await authFetch(`${API_BASE}/ticketing/${activeShip.rawId}/tactical_decision`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ action: 'GROUNDING', lat: nav.pos[0], lng: nav.pos[1], progress: prog })
@@ -1973,7 +2124,7 @@ const Simulation = () => {
             // 2. Drifting Timber Log Collision -> Divert to Nearest A* Safe Port + Start 02:00 Repair Countdown
             if (result?.outcome === 'TIMBER_DAMAGE') {
               setAssessmentConfig(null);
-              const res = await fetch(`${API_BASE}/ticketing/${activeShip.rawId}/tactical_decision`, {
+              const res = await authFetch(`${API_BASE}/ticketing/${activeShip.rawId}/tactical_decision`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -2067,19 +2218,6 @@ const Simulation = () => {
         />
       )}
 
-      {/* 📊 PHASE D DEBRIEF TEMPORARILY DISABLED (Pending team consensus)
-      {debriefEvent && (
-        <VoyageDebriefModal
-          shipment={debriefEvent.event}
-          initialHealth={debriefEvent.initialHealth || 100}
-          finalHealth={debriefEvent.health || 100}
-          weatherState={globalWeather}
-          onClose={() => setDebriefEvent(null)}
-          onDischargeComplete={() => setDebriefEvent(null)}
-        />
-      )}
-      */}
-  
       {/* Mayday Modal Decommissioned — Handled via Autonomous Weather & Telematics */}
 
       {/* 🧭 UNIFIED 2D TACTICAL HAZARD DECISION MODAL (100-SEC PULSING ALERT) */}
@@ -2096,7 +2234,7 @@ const Simulation = () => {
 
         const execute2DTacticalChoice = async (choiceAction) => {
           const shipPersonalTime = Date.now() + (hShip.timeOffset || 0);
-          const res = await fetch(`${API_BASE}/ticketing/${hShip.rawId}/tactical_decision`, {
+          const res = await authFetch(`${API_BASE}/ticketing/${hShip.rawId}/tactical_decision`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -2439,6 +2577,47 @@ const Simulation = () => {
                                   ? 'BERTH 02 • READY'
                                   : ship.status}
                               </span>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', width: '100%', paddingTop: '4px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+                              {(() => {
+                                const isLocked =
+                                  ship.berthCleared ||
+                                  ['Loading', 'Arrived', 'Failed', 'Sheltered'].includes(ship.status) ||
+                                  localStorage.getItem(`wharf_cleared_${ship.id}`) === 'true' ||
+                                  localStorage.getItem(`wharf_stage_${ship.id}`) === 'OCEAN_TRANSIT';
+                                if (isLocked) {
+                                  return (
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                                      <Lock size={11} />
+                                      {['Arrived', 'Failed'].includes(ship.status) ? 'VOYAGE CLOSED' : 'LOCKED IN TRANSIT'}
+                                    </span>
+                                  );
+                                }
+                                return (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openEditShipmentModal(ship);
+                                      }}
+                                      style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '4px 8px', fontSize: '11px', borderRadius: '4px', background: 'rgba(59, 130, 246, 0.15)', color: '#60a5fa', border: '1px solid rgba(59, 130, 246, 0.35)', cursor: 'pointer' }}
+                                    >
+                                      <Pencil size={11} /> Edit
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleDeleteShipment(ship);
+                                      }}
+                                      style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '4px 8px', fontSize: '11px', borderRadius: '4px', background: 'rgba(239, 68, 68, 0.15)', color: '#f87171', border: '1px solid rgba(239, 68, 68, 0.35)', cursor: 'pointer' }}
+                                    >
+                                      <Trash2 size={11} /> Cancel
+                                    </button>
+                                  </>
+                                );
+                              })()}
                             </div>
 
                             </div>

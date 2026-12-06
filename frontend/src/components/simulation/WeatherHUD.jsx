@@ -1,7 +1,8 @@
 // src/pages/WeatherHUD.jsx
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Clock } from 'lucide-react';
-import './Simulation.css';
+import { API_BASE, authFetch } from '../../lib/api';
+import '../../pages/Simulation.css';
 
 const WeatherHUD = ({ onWeatherUpdate, onTimeUpdate, syncTrigger, isOpen, onOpen, onClose }) => {
   const [weatherData, setWeatherData] = useState(null);
@@ -17,7 +18,7 @@ const WeatherHUD = ({ onWeatherUpdate, onTimeUpdate, syncTrigger, isOpen, onOpen
 
   const fetchWeather = async () => {
     try {
-      const res = await fetch('http://localhost:8000/api/analytics/weather');
+      const res = await authFetch(`${API_BASE}/analytics/weather`);
       if (res.ok) {
         const data = await res.json();
         setWeatherData(data);

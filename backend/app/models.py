@@ -27,6 +27,7 @@ class User(Base):
     last_income_collection = Column(DateTime, default=datetime.utcnow)
 
     shipments = relationship("Shipment", back_populates="owner")
+    logs = relationship("SystemLog", back_populates="user")
 
 class Shipment(Base):
     __tablename__ = "shipments"
@@ -38,6 +39,9 @@ class Shipment(Base):
     destination_country = Column(String)
     scale = Column(String) 
     category = Column(String, default="Standard") # 🔥 ADD THIS
+    incoterm = Column(String, default="CIF")
+    teu_count = Column(Integer, default=1)
+    vgm_status = Column(String, default="VERIFIED")
     
     # STATUS: "Preparing", "Outbound", "Arrived", "Sheltered", "Failed"
     status = Column(String, default="Preparing")
@@ -51,6 +55,7 @@ class Shipment(Base):
     storm_time = Column(DateTime, nullable=True)
     shelter_count = Column(Integer, default=0)
     storm_event_handled = Column(Boolean, default=False)
+    berth_cleared = Column(Boolean, default=False)
 
     owner = relationship("User", back_populates="shipments")
 
@@ -59,16 +64,9 @@ class SystemLog(Base):
     __tablename__ = "system_logs"
 
     id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     timestamp = Column(DateTime, default=datetime.utcnow)
     event_type = Column(String, index=True)  # e.g., "AUTH", "SYSTEM", "CLIMATE"
     description = Column(String)
 
-class InstructorInvite(Base):
-    __tablename__ = "instructor_invites"
-
-    id = Column(Integer, primary_key=True, index=True)
-    code_hash = Column(String(64), unique=True, index=True, nullable=False)
-    created_by = Column(Integer, ForeignKey("users.id"), nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    expires_at = Column(DateTime, nullable=False)
-    redeemed_at = Column(DateTime, nullable=True)
+    user = relationship("User", back_populates="logs")

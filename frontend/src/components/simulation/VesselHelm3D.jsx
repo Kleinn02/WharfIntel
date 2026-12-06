@@ -1,6 +1,7 @@
 // VesselHelm3D.jsx
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { API_BASE, authFetch } from '../../lib/api';
 
 const CAMERA_MODES = [
   { id: 1, key: '1', label: 'CHASE' },
@@ -73,7 +74,7 @@ const VesselHelm3D = ({
     let isMounted = true;
     const syncLiveWeather = async () => {
       try {
-        const res = await fetch('http://localhost:8000/api/analytics/weather');
+        const res = await authFetch(`${API_BASE}/analytics/weather`);
         if (res.ok && isMounted) {
           const data = await res.json();
           if (data?.current?.state) {

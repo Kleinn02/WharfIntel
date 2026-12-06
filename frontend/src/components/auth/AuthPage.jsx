@@ -1,6 +1,7 @@
 // src/pages/AuthPage.jsx
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { buildApiUrl, clearAuthSession } from '../../lib/api';
 import './AuthStyle.css';
 
 const AuthPage = ({ initialMode, onClose }) => {
@@ -52,7 +53,7 @@ const AuthPage = ({ initialMode, onClose }) => {
     const payload = { username, password };
     
     try {
-      const response = await fetch(`http://127.0.0.1:8000/${path}`, {
+      const response = await fetch(buildApiUrl(`/${path}`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -65,14 +66,16 @@ const AuthPage = ({ initialMode, onClose }) => {
           if (isAdminMode && data.role !== 'admin') {
             setIsSuccess(false);
             setMessage("ACCESS DENIED: This account does not have admin access.");
-            localStorage.removeItem('username');
-            localStorage.removeItem('role');
+            clearAuthSession();
             return;
           }
 
           setIsSuccess(true);
           setMessage("Login Successful! Redirecting...");
           
+          if (data.access_token) {
+            localStorage.setItem('access_token', data.access_token);
+          }
           localStorage.setItem('username', data.user || username);
           localStorage.setItem('role', data.role);
           const destination = data.role === 'admin' ? '/admin' : '/dashboard';
