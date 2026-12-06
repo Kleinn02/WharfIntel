@@ -2,7 +2,7 @@ FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PORT=7860
+    PORT=8000
 
 WORKDIR /app
 
@@ -17,6 +17,10 @@ RUN pip install --no-cache-dir --upgrade pip && \
 
 COPY app ./app
 
-EXPOSE 7860
+# Train fresh scikit-learn .joblib models inside the image (avoids Git LFS pointer issues)
+RUN COMPACT_MODELS=1 python app/train_model.py && \
+    COMPACT_MODELS=1 python app/train_multibrain.py
 
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860}"]
+EXPOSE 8000
+
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

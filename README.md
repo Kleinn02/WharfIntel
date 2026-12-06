@@ -4,7 +4,7 @@
 
 > **IT 415 Final Project** — Davao del Norte State College (Institute of Computing)  
 > **Live Frontend (Vercel):** `<REPLACE_WITH_VERCEL_URL>`  
-> **Live Backend API (Hugging Face Spaces):** `<REPLACE_WITH_HF_SPACE_URL>`  
+> **Live Backend API (Railway):** `<REPLACE_WITH_RAILWAY_URL>`  
 > **Repository:** https://github.com/Kleinn02/WharfIntel
 
 ---
@@ -50,7 +50,7 @@ Regional exporters and port dispatchers operating out of Davao Gulf / Panabo fac
 | **Frontend** | React 19, Vite 8, React Router v7, Leaflet / `react-leaflet`, Three.js, Recharts, Framer Motion, Tailwind CSS, Lucide Icons |
 | **Backend** | Python 3.12, FastAPI, Uvicorn, SQLAlchemy ORM, Pydantic, WebSockets, `scikit-learn` (Random Forest + DBSCAN), `joblib`, `pandas`, `numpy`, `bcrypt` |
 | **Database** | PostgreSQL (Supabase hosted PostgreSQL) |
-| **Hosting & VCS** | Vercel (Frontend SPA), Hugging Face Spaces Docker SDK (Backend + Git LFS ML models), GitHub + Git LFS |
+| **Hosting & VCS** | Vercel (Frontend SPA), Railway Docker (Backend API + WebSockets), GitHub + Git LFS |
 
 ---
 
@@ -114,8 +114,8 @@ Open `http://localhost:5173/` in your browser.
 
 ---
 
-## 8. Deployment Overview (Free Stack)
+## 8. Deployment Overview
 
 - **Database (Supabase):** Create a Supabase project and copy the IPv4-compatible **Session Pooler** URI into `DATABASE_URL` (`?sslmode=require`). Tables and additive columns sync automatically on backend startup.
-- **Backend (Hugging Face Spaces — Docker SDK):** Uses [`backend/Dockerfile`](backend/Dockerfile) and [`backend/.dockerignore`](backend/.dockerignore) (exposes port `7860`, pulls Git LFS `.joblib` models natively, excludes unused 230 MB `ais_data.csv`). Set all backend env vars in Space **Settings → Variables and secrets**.
+- **Backend (Railway — Docker):** Uses [`backend/Dockerfile`](backend/Dockerfile) and [`backend/.dockerignore`](backend/.dockerignore) (excludes unused 230 MB `ais_data.csv` and builds fresh `.joblib` models during image build so Git LFS pointers never break runtime). Set Root Directory to `backend`, add all backend env vars in Railway **Variables**, and generate a public domain under **Settings → Networking**.
 - **Frontend (Vercel):** Set Root Directory to `frontend`. [`frontend/vercel.json`](frontend/vercel.json) handles React Router SPA fallback rewrites. Configure `VITE_API_URL` and `VITE_WS_URL` in Vercel **Project Settings → Environment Variables**.

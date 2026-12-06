@@ -4,4 +4,4 @@ __pycache__/
 .env
 app/__pycache__/
 app/ais_data.csv
-app/congestion_rf_model.joblib
+app/*.joblib

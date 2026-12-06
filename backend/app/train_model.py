@@ -88,9 +88,10 @@ models = {
 if HAS_XGB:
     models["XGBoost (Competitor)"] = XGBRegressor(n_estimators=60, max_depth=3, learning_rate=0.06, random_state=42)
 
+is_compact = os.getenv("COMPACT_MODELS") == "1"
 models["Random Forest (Champion)"] = RandomForestRegressor(
-    n_estimators=150,
-    max_depth=14,
+    n_estimators=60 if is_compact else 150,
+    max_depth=10 if is_compact else 14,
     min_samples_split=4,
     random_state=42,
     n_jobs=-1

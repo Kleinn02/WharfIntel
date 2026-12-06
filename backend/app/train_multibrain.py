@@ -79,9 +79,10 @@ for tier, cfg in BRAIN_CONFIGS.items():
 
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.20, random_state=42)
 
+    is_compact = os.getenv("COMPACT_MODELS") == "1"
     rf = RandomForestRegressor(
-        n_estimators=120,
-        max_depth=12,
+        n_estimators=50 if is_compact else 120,
+        max_depth=10 if is_compact else 12,
         min_samples_split=4,
         random_state=42,
         n_jobs=-1
