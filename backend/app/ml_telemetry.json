@@ -1,0 +1,52 @@
+{
+  "updated_at": "2026-10-31T09:30:00Z",
+  "transit_benchmarks": {
+    "Linear Regression (Baseline)": {
+      "mae_hours": 1.25,
+      "rmse_hours": 1.72,
+      "r2_percent": 95.51,
+      "train_time_sec": 0.03
+    },
+    "XGBoost (Competitor)": {
+      "mae_hours": 1.03,
+      "rmse_hours": 1.60,
+      "r2_percent": 96.16,
+      "train_time_sec": 0.17
+    },
+    "Random Forest (Champion)": {
+      "mae_hours": 0.92,
+      "rmse_hours": 1.17,
+      "r2_percent": 97.94,
+      "train_time_sec": 6.62
+    }
+  },
+  "champion_r2_percent": 97.94,
+  "champion_mae_hours": 0.92,
+  "multibrain_metrics": {
+    "low": {
+      "r2_percent": 97.68,
+      "mae_vessels": 4.06,
+      "samples": 12000
+    },
+    "medium": {
+      "r2_percent": 97.92,
+      "mae_vessels": 9.89,
+      "samples": 12000
+    },
+    "high": {
+      "r2_percent": 98.22,
+      "mae_vessels": 19.27,
+      "samples": 12000
+    }
+  },
+  "multibrain_mean_r2_percent": 97.94,
+  "weekly_precision_curve": [
+    { "day": "Mon", "precision": 97.45 },
+    { "day": "Tue", "precision": 97.68 },
+    { "day": "Wed", "precision": 98.05 },
+    { "day": "Thu", "precision": 97.82 },
+    { "day": "Fri", "precision": 98.10 },
+    { "day": "Sat", "precision": 98.24 },
+    { "day": "Sun", "precision": 97.94 }
+  ]
+}

@@ -10,10 +10,12 @@ import websockets
 import json
 import random
 import numpy as np
+import pandas as pd
 import math
 import os
 import secrets
 import joblib
+import heapq
 
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.cluster import DBSCAN # 🔥 STRIKE 1: Import DBSCAN
@@ -34,15 +36,31 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Safely load the Transit model
 try:
     transit_rf_model = joblib.load(os.path.join(BASE_DIR, "transit_rf_model.joblib"))
+    transit_rf_model.n_jobs = None
 except:
     transit_rf_model = None
+
+
+def predict_transit_hours(distance_nm: float, weight_kg: float, weather_risk: float) -> float:
+    """Runs transit_rf_model with explicit feature names to eliminate scikit-learn warnings."""
+    if transit_rf_model is None:
+        return max(1.5, float(distance_nm) / 14.2 + (float(weight_kg) / 25000.0) * 1.5 + float(weather_risk) * 8.0)
+    cols = list(getattr(transit_rf_model, "feature_names_in_", ["distance_nm", "weight_kg", "weather_risk"]))
+    df_in = pd.DataFrame([[float(distance_nm), float(weight_kg), float(weather_risk)]], columns=cols)
+    return float(transit_rf_model.predict(df_in)[0])
 
 # Safely load all 3 Congestion Models into a dictionary
 CONGESTION_BRAINS = {}
 try:
     CONGESTION_BRAINS["low"] = joblib.load(os.path.join(BASE_DIR, "low_density_rf_model.joblib"))
+    CONGESTION_BRAINS["low"].n_jobs = None
+    
     CONGESTION_BRAINS["medium"] = joblib.load(os.path.join(BASE_DIR, "medium_density_rf_model.joblib"))
+    CONGESTION_BRAINS["medium"].n_jobs = None
+    
     CONGESTION_BRAINS["high"] = joblib.load(os.path.join(BASE_DIR, "global_hub_rf_model.joblib"))
+    CONGESTION_BRAINS["high"].n_jobs = None
+    
     print("✅ All 3 Context-Aware Congestion Engines Loaded")
 except Exception as e:
     print(f"❌ WARNING: Multi-Brain loading failed! Error: {e}")
@@ -63,6 +81,183 @@ DESTINATION_PRICING = {
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="WharfIntel Command Center API")
+
+# ==========================================
+# 🔥 TERMINAL PRIORITY QUEUE (MIN-HEAP)
+# ==========================================
+TERMINAL_HEAP_QUEUE = []
+ACTIVE_BERTH_SHIPMENT_ID = None
+HEAP_COUNTER = 0
+QUEUED_TIMESTAMPS = {}  # ship_id -> datetime.utcnow() when cargo enters yard queue
+CUTOFF_TIMESTAMPS = {}  # ship_id -> datetime.utcnow() when consolidation cut-off expires
+CUTOFF_SKIPPED = set()  # ship_ids whose cut-off timer was manually skipped
+DISPATCH_MODE = "HEAP"  # "HEAP" (Min-Heap Priority) | "FIFO" (Manual First-In, First-Out)
+
+def calculate_terminal_priority(shipment, wait_seconds):
+    cat = getattr(shipment, "category", "") or ""
+    if "Perishable" in cat:
+        perishability = 95
+    elif "Hazardous" in cat:
+        perishability = 65
+    elif "Electronic" in cat:
+        perishability = 55
+    else:
+        perishability = 30
+
+    wait_bonus = (max(0.0, float(wait_seconds)) / 60.0) * 0.3
+    weight_val = getattr(shipment, "weight_kg", 0) or 0
+    demurrage = 90 if weight_val >= 15000 else 65
+
+    perishability_pts = round(perishability * 0.5, 1)
+    wait_pts = round(wait_bonus, 2)
+    demurrage_pts = round(demurrage * 0.2, 1)
+    total_score = round(perishability_pts + wait_pts + demurrage_pts, 2)
+
+    breakdown = {
+        "perishability_pts": perishability_pts,
+        "wait_pts": wait_pts,
+        "demurrage_pts": demurrage_pts
+    }
+    return total_score, breakdown
+
+import threading
+HEAP_LOCK = threading.RLock()
+MAX_BATCH_SLOTS = 3
+
+def _prune_and_dedupe_heap(db: Session):
+    """Idempotent guard: removes duplicate ship_ids and non-Queued entries."""
+    global TERMINAL_HEAP_QUEUE
+    seen_ids = set()
+    cleaned = []
+    for neg_score, counter, s_id in TERMINAL_HEAP_QUEUE:
+        if s_id in seen_ids:
+            continue
+        ship = db.query(Shipment).filter(Shipment.id == s_id).first()
+        if not ship or ship.status != "Queued":
+            QUEUED_TIMESTAMPS.pop(s_id, None)
+            CUTOFF_TIMESTAMPS.pop(s_id, None)
+            CUTOFF_SKIPPED.discard(s_id)
+            continue
+        seen_ids.add(s_id)
+        cleaned.append((neg_score, counter, s_id))
+    TERMINAL_HEAP_QUEUE[:] = cleaned
+
+def _active_berth_ships(db: Session):
+    """Returns all shipments currently occupying Berth 02 ('Loading')."""
+    return db.query(Shipment).filter(Shipment.status == "Loading").order_by(Shipment.id.asc()).all()
+
+def _sync_active_berth_id(db: Session):
+    """Reconciles ACTIVE_BERTH_SHIPMENT_ID against actual 'Loading' rows in DB."""
+    global ACTIVE_BERTH_SHIPMENT_ID
+    loading_ships = _active_berth_ships(db)
+    ACTIVE_BERTH_SHIPMENT_ID = loading_ships[0].id if loading_ships else None
+    return loading_ships
+
+def refresh_terminal_heap(db: Session):
+    """Refreshes starvation wait-aging scores individually without overwriting cargo scores."""
+    global TERMINAL_HEAP_QUEUE
+    with HEAP_LOCK:
+        if not TERMINAL_HEAP_QUEUE:
+            return
+        _prune_and_dedupe_heap(db)
+        now = datetime.utcnow()
+        valid_entries = []
+
+        for _, counter, s_id in TERMINAL_HEAP_QUEUE:
+            ship = db.query(Shipment).filter(Shipment.id == s_id).first()
+            if not ship or ship.status != "Queued":
+                continue
+            q_time = QUEUED_TIMESTAMPS.get(s_id, now)
+            QUEUED_TIMESTAMPS[s_id] = q_time
+            wait_seconds = max(0.0, (now - q_time).total_seconds())
+            indiv_score, _ = calculate_terminal_priority(ship, wait_seconds)
+            valid_entries.append((-indiv_score, counter, s_id))
+
+        TERMINAL_HEAP_QUEUE[:] = valid_entries
+        heapq.heapify(TERMINAL_HEAP_QUEUE)
+
+def try_promote_heap_root(db: Session, background_tasks: BackgroundTasks = None, mode: Optional[str] = None):
+    global ACTIVE_BERTH_SHIPMENT_ID, TERMINAL_HEAP_QUEUE, QUEUED_TIMESTAMPS, CUTOFF_TIMESTAMPS, CUTOFF_SKIPPED, DISPATCH_MODE
+    with HEAP_LOCK:
+        active_mode = (mode or DISPATCH_MODE or "HEAP").upper()
+        loading_ships = _sync_active_berth_id(db)
+        refresh_terminal_heap(db)
+
+        if loading_ships or not TERMINAL_HEAP_QUEUE:
+            return None
+
+        now = datetime.utcnow()
+        if active_mode == "FIFO":
+            ordered_candidates = sorted(
+                TERMINAL_HEAP_QUEUE,
+                key=lambda item: (QUEUED_TIMESTAMPS.get(item[2], now), item[1], item[2])
+            )
+        else:
+            # Break priority ties deterministically by Gate-In counter
+            ordered_candidates = sorted(TERMINAL_HEAP_QUEUE, key=lambda item: (item[0], item[1]))
+
+        # Pick the highest-priority / earliest candidate whose cohort has an expired or skipped cut-off
+        root_id = None
+        root_ship = None
+        same_batch_entries = []
+        cohort_ids = []
+
+        for candidate_entry in ordered_candidates:
+            cand_id = candidate_entry[2]
+            cand_ship = db.query(Shipment).filter(Shipment.id == cand_id).first()
+            if not cand_ship or cand_ship.status != "Queued":
+                continue
+
+            companions = []
+            for entry in sorted(TERMINAL_HEAP_QUEUE, key=lambda item: item[1]):
+                c_id = entry[2]
+                if c_id == cand_id:
+                    continue
+                c_ship = db.query(Shipment).filter(Shipment.id == c_id).first()
+                if (
+                    c_ship
+                    and c_ship.status == "Queued"
+                    and c_ship.user_id == cand_ship.user_id
+                    and c_ship.destination_country == cand_ship.destination_country
+                ):
+                    companions.append((entry, c_ship))
+
+            cand_cohort_ids = [cand_id] + [c_ship.id for _, c_ship in companions[:MAX_BATCH_SLOTS - 1]]
+            cand_ready = any(
+                now >= CUTOFF_TIMESTAMPS.get(cid, now) or cid in CUTOFF_SKIPPED
+                for cid in cand_cohort_ids
+            )
+            if cand_ready:
+                root_id = cand_id
+                root_ship = cand_ship
+                same_batch_entries = companions
+                cohort_ids = cand_cohort_ids
+                break
+
+        if not root_ship or not cohort_ids:
+            return None
+
+        # Promote entire cohort atomically (capped at 3 slots)
+        cohort_set = set(cohort_ids)
+        TERMINAL_HEAP_QUEUE[:] = [item for item in TERMINAL_HEAP_QUEUE if item[2] not in cohort_set]
+        heapq.heapify(TERMINAL_HEAP_QUEUE)
+
+        ACTIVE_BERTH_SHIPMENT_ID = root_id
+        for cid in cohort_ids:
+            QUEUED_TIMESTAMPS.pop(cid, None)
+            CUTOFF_TIMESTAMPS.pop(cid, None)
+            CUTOFF_SKIPPED.discard(cid)
+
+        root_ship.status = "Loading"
+        for _, c_ship in same_batch_entries[:MAX_BATCH_SLOTS - 1]:
+            c_ship.status = "Loading"
+
+        db.commit()
+        if background_tasks is not None:
+            for p_id in cohort_ids:
+                background_tasks.add_task(manager.broadcast, {"event": "BERTH_GRANTED", "ship_id": f"TRK-{p_id}"})
+            background_tasks.add_task(manager.broadcast, {"event": "QUEUE_UPDATED"})
+        return root_id
 
 # ==========================================
 # 🔥 GLOBAL MULTIPLAYER WEBSOCKET ENGINE
@@ -115,36 +310,83 @@ LIVE_VESSELS = {}
 
 async def fetch_ais_stream():
     api_key = "9b10e83852926e663e32eb347078171bae11e0bc" 
-    bounding_box = [[[-10.0, 100.0], [25.0, 145.0]]]
+    bounding_box = [[[-11.0, 92.0], [21.0, 141.0]]]
     subscribe_message = {
         "APIKey": api_key,
         "BoundingBoxes": bounding_box,
-        "FilterMessageTypes": ["PositionReport"]
+        "FilterMessageTypes": ["PositionReport", "ShipStaticData"]
     }
 
     while True:
         try:
             async with websockets.connect("wss://stream.aisstream.io/v0/stream") as websocket:
                 await websocket.send(json.dumps(subscribe_message))
-                print("📡 RADAR ACTIVE: Monitoring real-world AIS traffic...")
+                print("📡 RADAR ACTIVE: Monitoring real-world AIS traffic & static voyage data...")
                 async for message_json in websocket:
                     message = json.loads(message_json)
-                    if message["MessageType"] == "PositionReport":
-                        meta = message["MetaData"]
+                    msg_type = message.get("MessageType")
+                    meta = message.get("MetaData", {})
+                    mmsi = meta.get("MMSI")
+                    if not mmsi:
+                        continue
+
+                    # 1. LIVE KINEMATICS & POSITIONAL UPDATES (Message 1, 2, 3)
+                    if msg_type == "PositionReport":
                         report = message["Message"]["PositionReport"]
-                        mmsi = meta["MMSI"]
                         lat, lng = report.get("Latitude", 0), report.get("Longitude", 0)
                         
-                        if 90 >= lat >= -90 and 180 >= lng >= -180:
+                        if -11.0 <= lat <= 21.0 and 92.0 <= lng <= 141.0:
                             raw_name = meta.get("ShipName")
+                            sog = round(float(report.get("Sog", 0.0)), 1)
+                            cog = round(float(report.get("Cog", 0.0)), 1)
+                            hdg = report.get("TrueHeading", 0)
+                            if hdg == 511:
+                                hdg = int(cog)
+
+                            existing = LIVE_VESSELS.get(mmsi, {})
                             LIVE_VESSELS[mmsi] = {
                                 "id": str(mmsi),
-                                "name": raw_name.strip() if raw_name else f"Unknown {mmsi}",
-                                "type": "Cargo", 
-                                "lat": lat, "lng": lng,
-                                "status": "Inbound" if report.get("Sog", 0) > 0.5 else "Docked", 
-                                "heading": report.get("TrueHeading", 0) if report.get("TrueHeading") != 511 else 0
+                                "mmsi": str(mmsi),
+                                "name": raw_name.strip() if raw_name else existing.get("name", f"Unknown {mmsi}"),
+                                "type": existing.get("type", "Cargo"),
+                                "ship_type": existing.get("ship_type", "Cargo"),
+                                "lat": lat,
+                                "lng": lng,
+                                "sog": sog,
+                                "cog": cog,
+                                "heading": hdg,
+                                "status": "Inbound" if sog > 0.5 else "Docked",
+                                "destination": existing.get("destination", "EN ROUTE"),
+                                "draft": existing.get("draft", None),
+                                "imo": existing.get("imo", None),
+                                "callsign": existing.get("callsign", None),
+                                "eta": existing.get("eta", None)
                             }
+
+                    # 2. VOYAGE & STATIC SHIP METRICS (Message 5)
+                    elif msg_type == "ShipStaticData":
+                        static_data = message["Message"]["ShipStaticData"]
+                        dest = static_data.get("Destination", "").strip().upper()
+                        draught = round(float(static_data.get("MaximumStaticDraught", 0.0)), 1)
+                        imo_num = static_data.get("ImoNumber")
+                        call_sign = static_data.get("CallSign", "").strip().upper()
+                        raw_eta = static_data.get("Eta", {})
+
+                        formatted_eta = None
+                        if raw_eta and raw_eta.get("Month") and raw_eta.get("Day"):
+                            formatted_eta = f"2026-{str(raw_eta.get('Month')).zfill(2)}-{str(raw_eta.get('Day')).zfill(2)} {str(raw_eta.get('Hour', 0)).zfill(2)}:{str(raw_eta.get('Minute', 0)).zfill(2)} UTC"
+
+                        if mmsi in LIVE_VESSELS:
+                            if dest:
+                                LIVE_VESSELS[mmsi]["destination"] = dest
+                            if draught > 0:
+                                LIVE_VESSELS[mmsi]["draft"] = draught
+                            if imo_num:
+                                LIVE_VESSELS[mmsi]["imo"] = imo_num
+                            if call_sign:
+                                LIVE_VESSELS[mmsi]["callsign"] = call_sign
+                            if formatted_eta:
+                                LIVE_VESSELS[mmsi]["eta"] = formatted_eta
         except Exception as e:
             print(f"⚠️ Radar link interrupted: {e}. Reconnecting...")
             await asyncio.sleep(5)
@@ -152,19 +394,43 @@ async def fetch_ais_stream():
 # --- FIND YOUR STARTUP EVENT AND UPDATE IT ---
 @app.on_event("startup")
 async def startup_event():
+    global ACTIVE_BERTH_SHIPMENT_ID, TERMINAL_HEAP_QUEUE, HEAP_COUNTER, QUEUED_TIMESTAMPS, CUTOFF_TIMESTAMPS, CUTOFF_SKIPPED
+    db = database.SessionLocal()
+    try:
+        loading_ship = db.query(Shipment).filter(Shipment.status == "Loading").order_by(Shipment.id.asc()).first()
+        ACTIVE_BERTH_SHIPMENT_ID = loading_ship.id if loading_ship else None
+
+        TERMINAL_HEAP_QUEUE.clear()
+        QUEUED_TIMESTAMPS.clear()
+        CUTOFF_TIMESTAMPS.clear()
+        CUTOFF_SKIPPED.clear()
+        queued_ships = db.query(Shipment).filter(Shipment.status == "Queued").order_by(Shipment.id.asc()).all()
+        now = datetime.utcnow()
+        with HEAP_LOCK:
+            for s in queued_ships:
+                if any(item[2] == s.id for item in TERMINAL_HEAP_QUEUE):
+                    continue
+                origin_ts = s.departure_time.replace(tzinfo=None) if getattr(s, "departure_time", None) else now
+                QUEUED_TIMESTAMPS[s.id] = min(origin_ts, now)
+                c_mins = 2 if "Perishable" in (s.category or "") else 5
+                CUTOFF_TIMESTAMPS[s.id] = QUEUED_TIMESTAMPS[s.id] + timedelta(minutes=c_mins)
+                wait_sec = max(0.0, (now - QUEUED_TIMESTAMPS[s.id]).total_seconds())
+                score, _ = calculate_terminal_priority(s, wait_sec)
+                HEAP_COUNTER += 1
+                heapq.heappush(TERMINAL_HEAP_QUEUE, (-score, HEAP_COUNTER, s.id))
+            try_promote_heap_root(db)
+        print(f"⚓ TOS Heap Rehydrated: Active Berth={ACTIVE_BERTH_SHIPMENT_ID}, Queued={len(TERMINAL_HEAP_QUEUE)}")
+    except Exception as e:
+        print(f"⚠️ TOS Heap Rehydration warning: {e}")
+    finally:
+        db.close()
+
     asyncio.create_task(fetch_ais_stream())
 
 # --- SCHEMAS ---
 class UserAuth(BaseModel):
     username: str
     password: str
-
-class InstructorRegistration(UserAuth):
-    invite_code: str
-
-class AdminInviteRequest(BaseModel):
-    admin_username: str
-    admin_password: str
 
 # --- Add these under your existing schemas ---
 class PasswordUpdate(BaseModel):
@@ -178,12 +444,10 @@ class AccountDelete(BaseModel):
 class AdminUserCreate(BaseModel):
     username: str
     password: str
-    money: float = 200000.0
-    reputation: int = 50
+    role: str = "user"
 
 class AdminUserUpdate(BaseModel):
-    money: float
-    reputation: int
+    role: str
 
 class ShipmentCreate(BaseModel):
     cargo_name: str
@@ -212,49 +476,6 @@ def register(user: UserAuth, db: Session = Depends(get_db)):
     db.commit()
     return {"message": "Commander registered"}
 
-@app.post("/register/instructor")
-def register_instructor(user: InstructorRegistration, db: Session = Depends(get_db)):
-    code_hash = hashlib.sha256(user.invite_code.encode("utf-8")).hexdigest()
-    invite = db.query(models.InstructorInvite).filter(models.InstructorInvite.code_hash == code_hash).with_for_update().first()
-    if not invite:
-        raise HTTPException(status_code=403, detail="Invalid instructor invite code")
-    if invite.redeemed_at:
-        raise HTTPException(status_code=409, detail="Instructor invite code has already been used")
-    if invite.expires_at <= datetime.utcnow():
-        raise HTTPException(status_code=410, detail="Instructor invite code has expired")
-    if db.query(User).filter(User.username == user.username).first():
-        raise HTTPException(status_code=400, detail="Commander ID already exists")
-
-    new_user = User(
-        username=user.username,
-        hashed_password=get_password_hash(user.password),
-        role="instructor",
-    )
-    invite.redeemed_at = datetime.utcnow()
-    db.add(new_user)
-    db.add(models.SystemLog(event_type="AUTH", description=f"New instructor provisioned: {user.username}"))
-    db.commit()
-    return {"message": "Instructor account created"}
-
-@app.post("/api/admin/instructor-invites")
-def create_instructor_invite(data: AdminInviteRequest, db: Session = Depends(get_db)):
-    admin = db.query(User).filter(User.username == data.admin_username).first()
-    if not admin or getattr(admin, "role", None) != "admin" or not verify_password(data.admin_password, admin.hashed_password):
-        raise HTTPException(status_code=401, detail="Admin credentials are invalid")
-
-    invite_code = secrets.token_urlsafe(24)
-    now = datetime.utcnow()
-    invite = models.InstructorInvite(
-        code_hash=hashlib.sha256(invite_code.encode("utf-8")).hexdigest(),
-        created_by=admin.id,
-        created_at=now,
-        expires_at=now + timedelta(hours=24),
-    )
-    db.add(invite)
-    db.add(models.SystemLog(event_type="AUTH", description=f"Instructor invite generated by admin: {admin.username}"))
-    db.commit()
-    return {"invite_code": invite_code, "expires_at": invite.expires_at.isoformat()}
-
 @app.post("/login")
 def login(user: UserAuth, db: Session = Depends(get_db)):
     db_user = db.query(User).filter(User.username == user.username).first()
@@ -266,7 +487,9 @@ def login(user: UserAuth, db: Session = Depends(get_db)):
     
     # Fallback if your app/models.py hasn't mapped the column yet
     if user_role is None:
-        user_role = "admin" if db_user.username == "PJ Teves" else "commander"
+        user_role = "admin" if db_user.username == "admin" else "user"
+    elif user_role in ("commander", "instructor"):
+        user_role = "user"
     
     return {
         "message": "Login successful", 
@@ -326,8 +549,9 @@ def get_user_profile(username: str, db: Session = Depends(get_db)):
     #     expires = datetime.fromisoformat(b["expiresAt"])
     #     if now < expires:
     #         valid_boosters.append(b)
+    now = datetime.utcnow()
     valid_boosters = []
-    for b in user.active_boosters:
+    for b in user.active_boosters or []:
         # 🔥 Only process it if it's a new dictionary format
         if isinstance(b, dict) and "expiresAt" in b:
             expires = datetime.fromisoformat(b["expiresAt"])
@@ -348,7 +572,7 @@ def get_user_profile(username: str, db: Session = Depends(get_db)):
 @app.get("/api/vessels/active")
 def get_live_radar():
     # 🔥 BUMP TO 1000: Leaflet MarkerCluster can handle this smoothly.
-    return list(LIVE_VESSELS.values())[:1000]
+    return list(LIVE_VESSELS.values())
 
 # 🔥 ROUTE HARMONIZATION: Updated to send authoritative cargo_health
 @app.get("/api/admin/ticketing/active")
@@ -381,52 +605,419 @@ def get_all_active_exports(db: Session = Depends(get_db)):
         })
     return result
 
+@app.post("/api/ticketing/{ship_id}/gate_in")
+def terminal_gate_in(ship_id: int, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    global HEAP_COUNTER, QUEUED_TIMESTAMPS, CUTOFF_TIMESTAMPS, CUTOFF_SKIPPED
+    with HEAP_LOCK:
+        ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
+        if not ship:
+            raise HTTPException(status_code=404, detail="Shipment not found")
+
+        cutoff_minutes = 2 if "Perishable" in (ship.category or "") else 5
+
+        if ship.status in ["Queued", "Loading", "Arrived", "Failed"]:
+            rem = max(0, int((CUTOFF_TIMESTAMPS.get(ship_id, datetime.utcnow()) - datetime.utcnow()).total_seconds()))
+            return {"status": ship.status, "cutoff_seconds": rem}
+
+        ship.status = "Queued"
+        db.commit()
+
+        refresh_terminal_heap(db)
+        prev_root_id = TERMINAL_HEAP_QUEUE[0][2] if TERMINAL_HEAP_QUEUE else None
+
+        # Idempotent guard: never push duplicate ship_id into TERMINAL_HEAP_QUEUE
+        if not any(item[2] == ship_id for item in TERMINAL_HEAP_QUEUE):
+            now = datetime.utcnow()
+            QUEUED_TIMESTAMPS[ship_id] = now
+            CUTOFF_TIMESTAMPS[ship_id] = now + timedelta(minutes=cutoff_minutes)
+            CUTOFF_SKIPPED.discard(ship_id)
+
+            score, _ = calculate_terminal_priority(ship, 0.0)
+            HEAP_COUNTER += 1
+            heapq.heappush(TERMINAL_HEAP_QUEUE, (-score, HEAP_COUNTER, ship_id))
+            refresh_terminal_heap(db)
+
+        new_root_id = TERMINAL_HEAP_QUEUE[0][2] if TERMINAL_HEAP_QUEUE else None
+        if prev_root_id is not None and new_root_id != prev_root_id:
+            root_score = round(-TERMINAL_HEAP_QUEUE[0][0], 1)
+            new_root_ship = db.query(Shipment).filter(Shipment.id == new_root_id).first()
+            background_tasks.add_task(manager.broadcast, {
+                "event": "HEAP_REORDERED",
+                "promoted_ship_id": f"TRK-{new_root_id}",
+                "promoted_cargo": new_root_ship.cargo_name if new_root_ship else ship.cargo_name,
+                "promoted_score": root_score,
+                "displaced_ship_id": f"TRK-{prev_root_id}"
+            })
+
+        background_tasks.add_task(manager.broadcast, {"event": "QUEUE_UPDATED"})
+        return {"status": ship.status, "cutoff_seconds": cutoff_minutes * 60}
+
+@app.post("/api/ticketing/{ship_id}/skip_cutoff")
+def skip_terminal_cutoff(
+    ship_id: int,
+    background_tasks: BackgroundTasks,
+    dispatch_mode: Optional[str] = None,
+    db: Session = Depends(get_db)
+):
+    global ACTIVE_BERTH_SHIPMENT_ID, TERMINAL_HEAP_QUEUE, CUTOFF_TIMESTAMPS, CUTOFF_SKIPPED, QUEUED_TIMESTAMPS, DISPATCH_MODE
+    with HEAP_LOCK:
+        if dispatch_mode and dispatch_mode.upper() in ("HEAP", "FIFO"):
+            DISPATCH_MODE = dispatch_mode.upper()
+
+        ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
+        if not ship:
+            raise HTTPException(status_code=404, detail="Shipment not found")
+
+        now = datetime.utcnow()
+        CUTOFF_SKIPPED.add(ship_id)
+        CUTOFF_TIMESTAMPS[ship_id] = now
+
+        # Mark same-commander, same-destination cohort companions (up to MAX_BATCH_SLOTS) ready
+        cohort_companions = []
+        for entry in sorted(TERMINAL_HEAP_QUEUE, key=lambda item: item[1]):
+            cid = entry[2]
+            if cid == ship_id:
+                continue
+            c_ship = db.query(Shipment).filter(Shipment.id == cid).first()
+            if (
+                c_ship
+                and c_ship.status == "Queued"
+                and c_ship.user_id == ship.user_id
+                and c_ship.destination_country == ship.destination_country
+            ):
+                cohort_companions.append(cid)
+        for cid in cohort_companions[:MAX_BATCH_SLOTS - 1]:
+            CUTOFF_SKIPPED.add(cid)
+            CUTOFF_TIMESTAMPS[cid] = now
+
+        promoted_id = None
+        loading_ships = _sync_active_berth_id(db)
+
+        # Co-load into active Berth 02 ONLY if same commander + destination AND current berth load < 3 slots
+        if loading_ships:
+            lead_berth_ship = loading_ships[0]
+            free_slots = MAX_BATCH_SLOTS - len(loading_ships)
+            if (
+                lead_berth_ship.user_id == ship.user_id
+                and lead_berth_ship.destination_country == ship.destination_country
+                and free_slots > 0
+                and ship.status == "Queued"
+            ):
+                coload_ids = [ship_id] + cohort_companions[:max(0, free_slots - 1)]
+                coload_set = set(coload_ids)
+                TERMINAL_HEAP_QUEUE[:] = [item for item in TERMINAL_HEAP_QUEUE if item[2] not in coload_set]
+                heapq.heapify(TERMINAL_HEAP_QUEUE)
+                for cid in coload_ids:
+                    QUEUED_TIMESTAMPS.pop(cid, None)
+                    CUTOFF_TIMESTAMPS.pop(cid, None)
+                    CUTOFF_SKIPPED.discard(cid)
+                    c_obj = ship if cid == ship_id else db.query(Shipment).filter(Shipment.id == cid).first()
+                    if c_obj and c_obj.status == "Queued":
+                        c_obj.status = "Loading"
+                        background_tasks.add_task(manager.broadcast, {"event": "BERTH_GRANTED", "ship_id": f"TRK-{cid}"})
+                db.commit()
+                promoted_id = ship_id
+        else:
+            # Delegate strictly to authoritative Heap / FIFO root selection (never jump ahead of #1 ROOT)
+            promoted_id = try_promote_heap_root(db, background_tasks, mode=DISPATCH_MODE)
+
+        background_tasks.add_task(manager.broadcast, {"event": "QUEUE_UPDATED"})
+        db.refresh(ship)
+        return {
+            "status": ship.status,
+            "dispatch_mode": DISPATCH_MODE,
+            "promoted_ship_id": f"TRK-{promoted_id}" if promoted_id else None
+        }
+
+@app.post("/api/ticketing/{ship_id}/release_berth")
+def release_terminal_berth(
+    ship_id: int,
+    background_tasks: BackgroundTasks,
+    dispatch_mode: Optional[str] = None,
+    release_batch: bool = True,
+    db: Session = Depends(get_db)
+):
+    global ACTIVE_BERTH_SHIPMENT_ID, DISPATCH_MODE, TERMINAL_HEAP_QUEUE
+    with HEAP_LOCK:
+        if dispatch_mode and dispatch_mode.upper() in ("HEAP", "FIFO"):
+            DISPATCH_MODE = dispatch_mode.upper()
+
+        ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
+        released_ids = []
+
+        if ship:
+            if release_batch and ship.status == "Loading":
+                # Atomic batch berth release: sail all 'Loading' members of this vessel manifest together
+                berth_cohort = (
+                    db.query(Shipment)
+                    .filter(
+                        Shipment.status == "Loading",
+                        Shipment.user_id == ship.user_id,
+                        Shipment.destination_country == ship.destination_country
+                    )
+                    .all()
+                )
+                for member in berth_cohort:
+                    member.status = "Outbound"
+                    released_ids.append(member.id)
+            elif ship.status in ["Queued", "Loading"]:
+                ship.status = "Outbound"
+                released_ids.append(ship.id)
+            db.commit()
+
+        released_set = set(released_ids) | {ship_id}
+        TERMINAL_HEAP_QUEUE[:] = [item for item in TERMINAL_HEAP_QUEUE if item[2] not in released_set]
+        heapq.heapify(TERMINAL_HEAP_QUEUE)
+        for rid in released_set:
+            QUEUED_TIMESTAMPS.pop(rid, None)
+            CUTOFF_TIMESTAMPS.pop(rid, None)
+            CUTOFF_SKIPPED.discard(rid)
+
+        # Only promote next destination vessel when Berth 02 has zero 'Loading' shipments left
+        remaining_loading = _sync_active_berth_id(db)
+        if not remaining_loading:
+            ACTIVE_BERTH_SHIPMENT_ID = None
+            try_promote_heap_root(db, background_tasks, mode=DISPATCH_MODE)
+
+        background_tasks.add_task(manager.broadcast, {"event": "QUEUE_UPDATED"})
+        return {
+            "status": "Berth Released",
+            "released_ship_ids": [f"TRK-{rid}" for rid in released_ids],
+            "dispatch_mode": DISPATCH_MODE
+        }
+
+@app.post("/api/ticketing/{ship_id}/yield_berth")
+def yield_terminal_berth(ship_id: int, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    global ACTIVE_BERTH_SHIPMENT_ID, TERMINAL_HEAP_QUEUE, HEAP_COUNTER
+    with HEAP_LOCK:
+        ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
+        if not ship:
+            raise HTTPException(status_code=404, detail="Shipment not found")
+
+        # Return entire active berth batch back to Queued so Berth 02 never splits a vessel destination
+        berth_cohort = (
+            db.query(Shipment)
+            .filter(
+                Shipment.status == "Loading",
+                Shipment.user_id == ship.user_id,
+                Shipment.destination_country == ship.destination_country
+            )
+            .all()
+        )
+        if not berth_cohort:
+            berth_cohort = [ship]
+
+        now = datetime.utcnow()
+        for member in berth_cohort:
+            cutoff_minutes = 2 if "Perishable" in (member.category or "") else 5
+            member.status = "Queued"
+            QUEUED_TIMESTAMPS[member.id] = now
+            CUTOFF_TIMESTAMPS[member.id] = now + timedelta(minutes=cutoff_minutes)
+            CUTOFF_SKIPPED.discard(member.id)
+            if not any(item[2] == member.id for item in TERMINAL_HEAP_QUEUE):
+                score, _ = calculate_terminal_priority(member, 0.0)
+                HEAP_COUNTER += 1
+                heapq.heappush(TERMINAL_HEAP_QUEUE, (-score, HEAP_COUNTER, member.id))
+
+        db.commit()
+        ACTIVE_BERTH_SHIPMENT_ID = None
+        refresh_terminal_heap(db)
+        try_promote_heap_root(db, background_tasks)
+
+        background_tasks.add_task(manager.broadcast, {"event": "QUEUE_UPDATED"})
+        return {
+            "status": "Queued",
+            "active_berth": f"TRK-{ACTIVE_BERTH_SHIPMENT_ID}" if ACTIVE_BERTH_SHIPMENT_ID else None
+        }
+
+@app.post("/api/ticketing/terminal_queue/tick")
+def tick_terminal_queue(
+    background_tasks: BackgroundTasks,
+    dispatch_mode: Optional[str] = None,
+    db: Session = Depends(get_db)
+):
+    """Explicit write endpoint for cut-off expiry promotion & aging refresh."""
+    global DISPATCH_MODE
+    with HEAP_LOCK:
+        if dispatch_mode and dispatch_mode.upper() in ("HEAP", "FIFO"):
+            DISPATCH_MODE = dispatch_mode.upper()
+        promoted_id = try_promote_heap_root(db, background_tasks, mode=DISPATCH_MODE)
+        return {
+            "dispatch_mode": DISPATCH_MODE,
+            "promoted_ship_id": f"TRK-{promoted_id}" if promoted_id else None
+        }
+
+@app.get("/api/ticketing/terminal_queue")
+def get_terminal_queue(
+    dispatch_mode: Optional[str] = None,
+    db: Session = Depends(get_db)
+):
+    """Pure read-only snapshot of Berth 02 and the Binary Min-Heap Queue (no DB commits or broadcasts)."""
+    with HEAP_LOCK:
+        view_mode = (dispatch_mode or DISPATCH_MODE or "HEAP").upper()
+        loading_ships = _active_berth_ships(db)
+
+        active_berth_meta = None
+        if loading_ships:
+            lead = loading_ships[0]
+            berth_user = db.query(User).filter(User.id == lead.user_id).first()
+            active_berth_meta = {
+                "ship_id": f"TRK-{lead.id}",
+                "raw_id": lead.id,
+                "ship_ids": [f"TRK-{s.id}" for s in loading_ships],
+                "batch_count": len(loading_ships),
+                "cargo_name": lead.cargo_name,
+                "category": lead.category,
+                "commander": berth_user.username if berth_user else "Unknown",
+                "weight_kg": sum((getattr(s, "weight_kg", 2500) or 2500) for s in loading_ships),
+                "destination": lead.destination_country
+            }
+
+        now = datetime.utcnow()
+        raw_items = []
+        grouped_by_batch = {}
+
+        for idx, (neg_score, count, s_id) in enumerate(TERMINAL_HEAP_QUEUE):
+            s_obj = db.query(Shipment).filter(Shipment.id == s_id).first()
+            if not s_obj or s_obj.status != "Queued":
+                continue
+            u_obj = db.query(User).filter(User.id == s_obj.user_id).first()
+            q_time = QUEUED_TIMESTAMPS.get(s_id, now)
+            wait_seconds = max(0.0, (now - q_time).total_seconds())
+            c_exp = CUTOFF_TIMESTAMPS.get(s_id, now)
+            cutoff_remaining_sec = 0 if s_id in CUTOFF_SKIPPED else max(0, int((c_exp - now).total_seconds()))
+            indiv_score, breakdown = calculate_terminal_priority(s_obj, wait_seconds)
+
+            b_key = (s_obj.user_id, s_obj.destination_country)
+            grouped_by_batch.setdefault(b_key, []).append((count, s_id, indiv_score))
+            raw_items.append((idx, count, s_id, s_obj, u_obj, wait_seconds, cutoff_remaining_sec, indiv_score, breakdown, b_key))
+
+        # Compute 3-slot-bounded vessel cohort sizes without overwriting individual cargo priority scores
+        cohort_size = {}
+        for b_key, members in grouped_by_batch.items():
+            members.sort(key=lambda m: m[0])
+            for chunk_start in range(0, len(members), MAX_BATCH_SLOTS):
+                chunk = members[chunk_start:chunk_start + MAX_BATCH_SLOTS]
+                for _, cid, _ in chunk:
+                    cohort_size[cid] = len(chunk)
+
+        heap_array = []
+        berth_lead_user_id = loading_ships[0].user_id if loading_ships else None
+        for idx, count, s_id, s_obj, u_obj, wait_seconds, cutoff_remaining_sec, indiv_score, breakdown, b_key in raw_items:
+            berth_dest = active_berth_meta["destination"] if active_berth_meta else None
+            berth_slots_used = active_berth_meta["batch_count"] if active_berth_meta else 0
+            is_berth_compatible = (berth_dest is None) or (
+                s_obj.user_id == berth_lead_user_id
+                and s_obj.destination_country == berth_dest
+                and berth_slots_used < MAX_BATCH_SLOTS
+            )
+            heap_array.append({
+                "heap_index": idx,
+                "rank": 0,
+                "ship_id": f"TRK-{s_id}",
+                "raw_id": s_id,
+                "cargo_name": s_obj.cargo_name,
+                "category": s_obj.category,
+                "destination": s_obj.destination_country,
+                "berth_compatible": is_berth_compatible,
+                "batch_size": cohort_size.get(s_id, 1),
+                "commander": u_obj.username if u_obj else "Unknown",
+                "weight_kg": getattr(s_obj, "weight_kg", 2500) or 2500,
+                "wait_seconds": round(wait_seconds, 1),
+                "cutoff_remaining_sec": cutoff_remaining_sec,
+                "score": indiv_score,
+                "individual_score": indiv_score,
+                "breakdown": breakdown,
+                "_counter": count,
+                "_queued_ts": QUEUED_TIMESTAMPS.get(s_id, now)
+            })
+
+        if view_mode == "FIFO":
+            ranked_sorted = sorted(heap_array, key=lambda x: (x["_queued_ts"], x["_counter"], x["raw_id"]))
+        else:
+            ranked_sorted = sorted(heap_array, key=lambda x: (-x["score"], x["_counter"]))
+
+        rank_lookup = {}
+        ranked_queue = []
+        for r_idx, item in enumerate(ranked_sorted):
+            rank_num = r_idx + 1
+            rank_lookup[item["raw_id"]] = rank_num
+            clean_item = {k: v for k, v in item.items() if k not in ("_counter", "_queued_ts")}
+            clean_item["rank"] = rank_num
+            ranked_queue.append(clean_item)
+
+        clean_heap_array = []
+        for item in heap_array:
+            clean_node = {k: v for k, v in item.items() if k not in ("_counter", "_queued_ts")}
+            clean_node["rank"] = rank_lookup.get(item["raw_id"], 1)
+            clean_heap_array.append(clean_node)
+
+        return {
+            "dispatch_mode": view_mode,
+            "active_berth": active_berth_meta,
+            "heap_array": clean_heap_array,
+            "ranked_queue": ranked_queue,
+            "queue": ranked_queue
+        }
+
 @app.post("/api/ticketing/create")
 def initiate_export(ticket: ShipmentCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.username == ticket.username).first()
     if not user:
         raise HTTPException(status_code=404, detail="Commander not found")
+
+    active_count = (
+        db.query(Shipment)
+        .filter(
+            Shipment.user_id == user.id,
+            Shipment.status.in_(["Outbound", "Queued", "Loading", "Sheltered"])
+        )
+        .count()
+    )
+    if active_count >= MAX_BATCH_SLOTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"ACTIVE FLEET CAP: Maximum {MAX_BATCH_SLOTS} active consignments allowed per commander."
+        )
     
     start_time_str = ticket.departure_time
     departure_time = datetime.fromisoformat(start_time_str.replace('Z', '+00:00')) if start_time_str else datetime.utcnow()
 
-    # 🔥 DYNAMIC A-STAR ORIGIN ROUTING via Dedicated Module
-    origin_facility = "Panabo North Facility" # Default for Electronics / Raw Materials
+    # 🌩️ LIVE MACRO-CLIMATE & DBSCAN CONGESTION TELEMETRY
+    current_weather = get_weather_state(0)
+    weather_risk = float(current_weather["risk_percent"])
+    active_congestion_zones = get_congestion_zones()
+
+    # 🔥 DYNAMIC COST-WEIGHTED A-STAR ORIGIN ROUTING
+    origin_facility = "Panabo North Facility"  # Default for Electronics / Raw Materials
     if "Perishable" in ticket.category:
         origin_facility = "Central Cold Storage"
-        
-    smart_route = pathfinder.a_star_route(origin_facility, ticket.destination_country)
-    
-    # --- REPLACE THE HARDCODED TOTAL_DURATION WITH THIS ---
-    base_distance = DESTINATION_PRICING.get(ticket.destination_country, 1000) / 10 
-    weather_risk = 0.8 if True else 0.1 # Simulated risk
-        
-    # Feed data into the AI: [Distance, Weight, Risk]
-    features = np.array([[base_distance, ticket.weight_kg, weather_risk]])
-    if transit_rf_model is None:
-        predicted_hours = max(1.0, base_distance / 100.0 + ticket.weight_kg / 25000.0 + weather_risk * 2.0)
-        print("⚠️ Transit model unavailable; using heuristic ETA.")
-    else:
-        predicted_hours = float(transit_rf_model.predict(features)[0])
-    
-    # 🔥 THE FIX: Wrap the entire calculation in float() to strip the Numpy data type
-    total_duration = float(predicted_hours * 60 * 60 * 500)  
 
-    # 🌩️ MACRO-CLIMATE INTEGRATION
-    # Pull the exact weather state at the moment the commander hits deploy
-    current_weather = get_weather_state(0)
-    weather_risk = current_weather["risk_percent"]
-    
+    astar_result = pathfinder.a_star_route_detailed(
+        start_node=origin_facility,
+        target_node=ticket.destination_country,
+        weather_risk=weather_risk,
+        congestion_zones=active_congestion_zones,
+        scale=ticket.scale
+    )
+    smart_route = astar_result["waypoints"]
+    base_distance = float(astar_result["distance_nm"])
+
+    # Feed real A* summed nautical miles + live telemetry into Random Forest: [distance_nm, weight_kg, weather_risk]
+    predicted_hours = predict_transit_hours(base_distance, float(ticket.weight_kg), weather_risk)
+
+    # Scale simulation duration cleanly
+    total_duration = float(predicted_hours * 60 * 60 * 500)
     generated_storm_time = None
     
     # Roll the dice against the live weather risk!
     # If risk is 0.85 (Cyclone), they have an 85% chance of hitting a storm.
-    if random.random() < weather_risk: 
-        # 🔥 DEEP OCEAN FIX: Force the storm to hit strictly between 30% and 75% of the trip
-        impact_offset_percent = random.uniform(0.30, 0.75) 
+    if random.random() < weather_risk:
+        # Force deep-ocean weather hazard strictly between 40% and 70% of voyage progress
+        impact_offset_percent = random.uniform(0.40, 0.70)
         offset_seconds = (total_duration / 1000) * impact_offset_percent
         generated_storm_time = departure_time + timedelta(seconds=offset_seconds)
-        print(f"🌩️ DISASTER LOCKED: Vessel {ticket.cargo_name} will encounter severe weather.")
+        print(f"🌩️ DISASTER LOCKED ({impact_offset_percent*100:.0f}%): Vessel {ticket.cargo_name} will encounter severe weather.")
     else:
         print(f"☀️ CLEAR SKIES: Vessel {ticket.cargo_name} bypassed the anomaly.")
     
@@ -487,8 +1078,251 @@ def initiate_export(ticket: ShipmentCreate, background_tasks: BackgroundTasks, d
         "storm_time": generated_storm_time,
         "incoterm": getattr(new_shipment, "incoterm", ticket.incoterm),
         "teu_count": getattr(new_shipment, "teu_count", safe_teu),
-        "vgm_status": getattr(new_shipment, "vgm_status", ticket.vgm_status)
+        "vgm_status": getattr(new_shipment, "vgm_status", ticket.vgm_status),
+        "astar_telemetry": {
+            "distance_nm": astar_result["distance_nm"],
+            "predicted_eta_hours": round(predicted_hours, 2),
+            "corridor_reason": astar_result["corridor_reason"],
+            "alternate_waypoints": astar_result["alternate_waypoints"]
+        }
     }
+
+@app.post("/api/ticketing/{ship_id}/divert_safe_port")
+def divert_to_nearest_safe_port(ship_id: int, data: dict, db: Session = Depends(get_db)):
+    """Mid-voyage multi-target A* diversion to the lowest-cost reachable Safe Harbor."""
+    ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
+    if not ship:
+        raise HTTPException(status_code=404, detail="Shipment not found")
+
+    lat = float(data.get("lat", 7.284))
+    lng = float(data.get("lng", 125.681))
+    current_weather = get_weather_state(0)
+    weather_risk = float(current_weather["risk_percent"])
+    active_zones = get_congestion_zones()
+
+    diversion = pathfinder.find_nearest_safe_haven(
+        (lat, lng),
+        weather_risk=weather_risk,
+        congestion_zones=active_zones,
+        exclude_port=ship.destination_country
+    )
+    if not diversion:
+        raise HTTPException(status_code=400, detail="No safe haven corridor reachable")
+
+    divert_nm = float(diversion["distance_nm"])
+    features = np.array([[divert_nm, float(ship.weight_kg or 5000), weather_risk]])
+    if transit_rf_model is None:
+        divert_hours = max(1.5, divert_nm / 14.2 + weather_risk * 4.0)
+    else:
+        divert_hours = float(transit_rf_model.predict(features)[0])
+
+    ship.destination_country = diversion["safe_port"]
+    ship.route_waypoints = diversion["waypoints"]
+    ship.departure_time = datetime.utcnow()
+    ship.total_duration_ms = float(divert_hours * 60 * 60 * 500)
+    ship.status = "Outbound"
+    ship.storm_event_handled = True
+    ship.storm_time = None
+
+    db.add(models.SystemLog(
+        event_type="DISPATCH",
+        description=f"A* Safe-Haven Diversion: TRK-{ship.id} diverted to {diversion['safe_port']} ({divert_nm} NM)"
+    ))
+    db.commit()
+
+    return {
+        "status": "diverted",
+        "safe_port": diversion["safe_port"],
+        "distance_nm": divert_nm,
+        "predicted_eta_hours": round(divert_hours, 2),
+        "waypoints": diversion["waypoints"]
+    }
+
+
+@app.post("/api/ticketing/{ship_id}/tactical_decision")
+def execute_tactical_decision(ship_id: int, data: dict, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    """
+    Unified 2D/3D Hazard Decision Engine:
+    - PUSH: Deterministic RF weather speed-loss (+6h in DETERIORATING; vessel loss in CYCLONE IMMINENT)
+    - REROUTE: Zero-teleport sheltered A* bypass spliced at exact [lat, lng] keeping destination
+    - SAFE_PORT: Multi-target A* diversion to nearest Safe Harbor (used by both 2D macro storm & 3D log damage)
+    - GROUNDING: Immediate vessel failure from 3D reef/rock hull breach
+    """
+    ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
+    if not ship:
+        raise HTTPException(status_code=404, detail="Shipment not found")
+
+    action = str(data.get("action", "PUSH")).upper()
+    lat = float(data.get("lat", 7.284))
+    lng = float(data.get("lng", 125.681))
+    current_coord = [lat, lng]
+    progress = max(0.0, min(0.99, float(data.get("progress", 0.45))))
+
+    current_weather = get_weather_state(0)
+    weather_state = str(data.get("weather_state") or current_weather["state"]).upper()
+    weather_risk = float(current_weather["risk_percent"])
+    active_zones = get_congestion_zones()
+
+    existing_wps = ship.route_waypoints if isinstance(ship.route_waypoints, list) else json.loads(ship.route_waypoints or "[]")
+    split_idx = max(1, min(len(existing_wps) - 1, int(progress * max(len(existing_wps) - 1, 1))))
+    traveled_prefix = existing_wps[:split_idx] + [current_coord]
+    abandoned_suffix = [current_coord] + existing_wps[split_idx:]
+
+    if action == "GROUNDING":
+        ship.status = "Failed"
+        ship.storm_event_handled = True
+        ship.storm_time = None
+        db.add(models.SystemLog(
+            event_type="INCIDENT",
+            description=f"CRITICAL GROUNDING: TRK-{ship.id} suffered hull breach in 3D navigation sector."
+        ))
+        db.commit()
+        background_tasks.add_task(manager.broadcast, {"event": "SYNC_MAP", "commander": "SYSTEM", "action": f"TRK-{ship.id} grounded"})
+        return {
+            "status": "Failed",
+            "reason": "CRITICAL HULL BREACH — VESSEL GROUNDED",
+            "waypoints": existing_wps,
+            "abandoned_waypoints": []
+        }
+
+    if action == "PUSH":
+        if weather_state == "CYCLONE IMMINENT":
+            ship.status = "Failed"
+            ship.storm_event_handled = True
+            ship.storm_time = None
+            db.add(models.SystemLog(
+                event_type="INCIDENT",
+                description=f"CYCLONE LOSS: TRK-{ship.id} pushed into CYCLONE IMMINENT without shelter."
+            ))
+            db.commit()
+            return {
+                "status": "Failed",
+                "reason": "CYCLONE IMMINENT — Feeder vessel lost in extreme Beaufort 12 seas.",
+                "waypoints": existing_wps,
+                "abandoned_waypoints": []
+            }
+
+        # Deterministic Random Forest +6h speed-loss delay for moderate/deteriorating squall
+        delay_hours = 6.0 if weather_state == "DETERIORATING" else 2.0
+        delay_sim_ms = delay_hours * 60.0 * 60.0 * 500.0
+        ship.total_duration_ms = float(ship.total_duration_ms) + delay_sim_ms
+        ship.status = "Outbound"
+        ship.storm_event_handled = True
+        ship.storm_time = None
+        db.add(models.SystemLog(
+            event_type="DISPATCH",
+            description=f"RF WEATHER PUSH: TRK-{ship.id} transited {weather_state} squall (+{delay_hours:.0f}h speed-loss delay)."
+        ))
+        db.commit()
+        return {
+            "status": "Outbound",
+            "delay_hours": delay_hours,
+            "total_duration_ms": ship.total_duration_ms,
+            "waypoints": existing_wps,
+            "abandoned_waypoints": []
+        }
+
+    if action == "REROUTE":
+        sea_nodes = [
+            k for k in pathfinder.REROUTE_GRAPH.keys()
+            if k not in ("Panabo North Facility", "Central Cold Storage", "Road_Curve_2", "Export Processing Zone")
+        ]
+        dest_coord = pathfinder.WAYPOINTS.get(ship.destination_country)
+        avoid = []
+        if split_idx < len(existing_wps):
+            next_node, _ = pathfinder.find_nearest_waypoint_node(existing_wps[split_idx], sea_nodes)
+            if next_node and next_node != ship.destination_country:
+                avoid.append(next_node)
+
+        nearest_node, _ = pathfinder.find_nearest_waypoint_node(
+            current_coord,
+            sea_nodes,
+            target_coord=dest_coord,
+            exclude_nodes=avoid
+        )
+        if not nearest_node:
+            nearest_node, _ = pathfinder.find_nearest_waypoint_node(current_coord, sea_nodes, target_coord=dest_coord)
+
+        bypass = pathfinder.a_star_route_detailed(
+            start_node=nearest_node or "WP_SARANGANI",
+            target_node=ship.destination_country,
+            weather_risk=max(weather_risk, 0.45),
+            congestion_zones=active_zones,
+            avoid_nodes=avoid,
+            use_reroute_graph=True
+        )
+        new_leg = [list(pt) for pt in bypass["waypoints"]]
+        # Anchor active route directly at vessel's exact frozen [lat, lng] to guarantee zero teleportation
+        active_reroute_waypoints = [current_coord] + new_leg
+        remaining_nm = pathfinder.compute_path_distance_nm(active_reroute_waypoints)
+        rem_hours = predict_transit_hours(max(50.0, remaining_nm), float(ship.weight_kg or 5000), weather_risk)
+        rem_sim_ms = max(rem_hours * 60.0 * 60.0 * 500.0, 30000.0)
+
+        ship.route_waypoints = active_reroute_waypoints
+        ship.departure_time = datetime.utcnow()
+        ship.total_duration_ms = rem_sim_ms
+        ship.status = "Outbound"
+        ship.storm_event_handled = True
+        ship.storm_time = None
+
+        db.add(models.SystemLog(
+            event_type="DISPATCH",
+            description=f"A* SHELTERED REROUTE: TRK-{ship.id} spliced bypass to {ship.destination_country} ({remaining_nm} NM remaining)."
+        ))
+        db.commit()
+        return {
+            "status": "Outbound",
+            "reset_offset": True,
+            "distance_nm": remaining_nm,
+            "predicted_eta_hours": round(rem_hours, 2),
+            "total_duration_ms": ship.total_duration_ms,
+            "waypoints": active_reroute_waypoints,
+            "abandoned_waypoints": abandoned_suffix
+        }
+
+    if action == "SAFE_PORT":
+        diversion = pathfinder.find_nearest_safe_haven(
+            (lat, lng),
+            weather_risk=max(weather_risk, 0.45),
+            congestion_zones=active_zones,
+            exclude_port=ship.destination_country
+        )
+        if not diversion:
+            raise HTTPException(status_code=400, detail="No safe haven corridor reachable")
+
+        divert_nm = float(diversion["distance_nm"])
+        divert_hours = predict_transit_hours(max(20.0, divert_nm), float(ship.weight_kg or 5000), weather_risk)
+        rem_sim_ms = max(divert_hours * 60.0 * 60.0 * 500.0, 25000.0)
+
+        # Anchor diversion route directly at vessel's exact frozen [lat, lng] so progress=0 starts right here
+        active_divert_waypoints = [list(pt) for pt in diversion["waypoints"]]
+
+        ship.destination_country = diversion["safe_port"]
+        ship.route_waypoints = active_divert_waypoints
+        ship.departure_time = datetime.utcnow()
+        ship.total_duration_ms = rem_sim_ms
+        ship.status = "Outbound"
+        ship.storm_event_handled = True
+        ship.storm_time = None
+
+        db.add(models.SystemLog(
+            event_type="DISPATCH",
+            description=f"A* SAFE PORT DIVERSION: TRK-{ship.id} diverted to {diversion['safe_port']} ({divert_nm} NM)."
+        ))
+        db.commit()
+        return {
+            "status": "Outbound",
+            "reset_offset": True,
+            "safe_port": diversion["safe_port"],
+            "distance_nm": divert_nm,
+            "predicted_eta_hours": round(divert_hours, 2),
+            "total_duration_ms": ship.total_duration_ms,
+            "waypoints": active_divert_waypoints,
+            "abandoned_waypoints": abandoned_suffix
+        }
+
+    raise HTTPException(status_code=400, detail=f"Unsupported tactical action: {action}")
+
 
 # Inside main.py
 @app.post("/api/ticketing/{ship_id}/resolve_event")
@@ -696,7 +1530,7 @@ def relaunch_shipment(ship_id: int, data: dict, db: Session = Depends(get_db)):
     return {"status": ship.status, "reputation": user.reputation}
 
 @app.post("/api/ticketing/{ship_id}/arrive")
-def resolve_arrival(ship_id: int, data: dict, db: Session = Depends(get_db)):
+def resolve_arrival(ship_id: int, data: dict, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
     user = db.query(User).filter(User.username == data.get("username")).first()
     
@@ -841,37 +1675,54 @@ def get_congestion_forecast():
     if active_brain is None:
         return {"forecast": [], "risk_trend": "AI OFFLINE"}
 
-    # Execute prediction on the selected brain
-    live_input = np.array([[day_of_week, port_status, current_live_traffic]])
-    predicted_72h_traffic = int(active_brain.predict(live_input)[0])
-
-    # 🔥 THE FIX: Wire DBSCAN directly into the Risk Trend!
-    # We call your existing DBSCAN function to check the map for red zones.
+    # 🔥 Check DBSCAN spatial clusters first so bottleneck status feeds into the AI Brain
     active_red_zones = get_congestion_zones()
+    port_status = 1 if (len(active_red_zones) > 0 or current_live_traffic > 250) else 0
 
-    # If DBSCAN found a traffic jam, INSTANTLY elevate the risk to CRITICAL.
-    if len(active_red_zones) > 0:
+    # 🔥 AUTOREGRESSIVE 3-STEP ROLLOUT (Day +1 -> Day +2 -> Day +3)
+    pred_day_1 = int(max(10, round(float(active_brain.predict(np.array([[day_of_week, port_status, current_live_traffic]]))[0]))))
+
+    day_plus_1_Status = 1 if (len(active_red_zones) > 0 or pred_day_1 > current_live_traffic * 1.08) else 0
+    pred_day_2 = int(max(10, round(float(active_brain.predict(np.array([[(day_of_week + 1) % 7, day_plus_1_Status, pred_day_1]]))[0]))))
+
+    day_plus_2_Status = 1 if pred_day_2 > pred_day_1 * 1.08 else 0
+    pred_day_3 = int(max(10, round(float(active_brain.predict(np.array([[(day_of_week + 2) % 7, day_plus_2_Status, pred_day_2]]))[0]))))
+
+    # Historical trajectory anchored to weekday port volume
+    hist_day_m3 = int(max(10, round(current_live_traffic * 0.91)))
+    hist_day_m2 = int(max(10, round(current_live_traffic * 0.96)))
+    hist_day_m1 = int(max(10, round(current_live_traffic * 1.03)))
+
+    if len(active_red_zones) > 0 or pred_day_3 > current_live_traffic * 1.25:
         risk = "CRITICAL"
-    elif predicted_72h_traffic > current_live_traffic * 1.5:
-        risk = "CRITICAL"
-    elif predicted_72h_traffic > current_live_traffic * 1.2:
+    elif pred_day_1 > current_live_traffic * 1.10 or pred_day_3 > current_live_traffic * 1.12:
         risk = "ELEVATED"
     else:
         risk = "NOMINAL"
 
-    step = (predicted_72h_traffic - current_live_traffic) / 3
+    # Load live R2 & MAE evaluation telemetry if available
+    telemetry_file = os.path.join(BASE_DIR, "ml_telemetry.json")
+    ml_telemetry = {}
+    if os.path.exists(telemetry_file):
+        try:
+            with open(telemetry_file, "r") as f:
+                ml_telemetry = json.load(f)
+        except Exception:
+            pass
 
     return {
         "forecast": [
-            {"day": "Day -3", "historical": max(0, current_live_traffic - 45), "predicted": None},
-            {"day": "Day -2", "historical": max(0, current_live_traffic - 20), "predicted": None},
-            {"day": "Day -1", "historical": max(0, current_live_traffic + 15), "predicted": None},
+            {"day": "Day -3", "historical": hist_day_m3, "predicted": None},
+            {"day": "Day -2", "historical": hist_day_m2, "predicted": None},
+            {"day": "Day -1", "historical": hist_day_m1, "predicted": None},
             {"day": "Today", "historical": current_live_traffic, "predicted": current_live_traffic},
-            {"day": "Day +1", "historical": None, "predicted": int(current_live_traffic + step)},
-            {"day": "Day +2", "historical": None, "predicted": int(current_live_traffic + (step * 2))},
-            {"day": "Day +3", "historical": None, "predicted": predicted_72h_traffic}
+            {"day": "Day +1", "historical": None, "predicted": pred_day_1},
+            {"day": "Day +2", "historical": None, "predicted": pred_day_2},
+            {"day": "Day +3", "historical": None, "predicted": pred_day_3}
         ],
-        "risk_trend": risk
+        "risk_trend": risk,
+        "active_connections": max(1, len(manager.active_connections)),
+        "ml_telemetry": ml_telemetry
     }
 
 @app.get("/api/analytics/congestion_zones")
@@ -946,6 +1797,69 @@ def set_weather_override(data: WeatherOverride, background_tasks: BackgroundTask
     
     return {"message": f"Global weather locked to: {status}"}
 
+
+class AdminStormInject(BaseModel):
+    progress_percent: float = 50.0  # 40.0 to 70.0 (or 0.0 for immediate current-position intercept)
+    severity: str = "DETERIORATING" # "DETERIORATING" or "CYCLONE IMMINENT"
+    immediate: bool = False
+
+
+@app.post("/api/admin/ticketing/{ship_id}/inject_storm")
+def admin_inject_vessel_storm(ship_id: int, data: AdminStormInject, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    """Enforces a deterministic storm intercept at an Admin-specified progress milestone (40%-70%) or immediately."""
+    global ADMIN_WEATHER_OVERRIDE, ADMIN_OVERRIDE_EXPIRY
+
+    ship = db.query(Shipment).filter(Shipment.id == ship_id).first()
+    if not ship:
+        raise HTTPException(status_code=404, detail="Shipment not found")
+
+    severity = data.severity.upper() if data.severity.upper() in ("DETERIORATING", "CYCLONE IMMINENT") else "DETERIORATING"
+    clamped_pct = max(40.0, min(70.0, float(data.progress_percent)))
+
+    # Align global weather override for 5 minutes so 2D/3D clients evaluate matching severity
+    ADMIN_WEATHER_OVERRIDE = severity
+    ADMIN_OVERRIDE_EXPIRY = datetime.utcnow() + timedelta(minutes=5)
+
+    if data.immediate:
+        # Set storm_time in the past so warped or unwarped clients trigger immediately at current [lat, lng]
+        ship.storm_time = datetime.utcnow() - timedelta(seconds=5)
+        milestone_label = "IMMEDIATE INTERCEPT"
+    else:
+        offset_ms = float(ship.total_duration_ms) * (clamped_pct / 100.0)
+        ship.storm_time = ship.departure_time + timedelta(milliseconds=offset_ms)
+        milestone_label = f"{clamped_pct:.0f}% PROGRESS"
+
+    ship.storm_event_handled = False
+    ship.status = "Outbound"
+
+    db.add(models.SystemLog(
+        event_type="CLIMATE",
+        description=f"Admin injected {severity} storm front on TRK-{ship.id} ({ship.cargo_name}) at {milestone_label}."
+    ))
+    db.commit()
+
+    background_tasks.add_task(manager.broadcast, {
+        "event": "SYNC_WEATHER",
+        "action": f"Global climate shifted to {severity}"
+    })
+    background_tasks.add_task(manager.broadcast, {
+        "event": "INJECT_STORM",
+        "ship_id": f"TRK-{ship.id}",
+        "raw_id": ship.id,
+        "severity": severity,
+        "progress_percent": clamped_pct,
+        "immediate": data.immediate
+    })
+
+    return {
+        "status": "injected",
+        "ship_id": f"TRK-{ship.id}",
+        "severity": severity,
+        "progress_percent": clamped_pct,
+        "immediate": data.immediate
+    }
+
+
 # 🔥 NEW: Endpoint to fetch permanent logs for the Admin Dashboard
 @app.get("/api/admin/logs")
 def get_system_logs(db: Session = Depends(get_db), limit: int = 50):
@@ -962,54 +1876,62 @@ def get_system_logs(db: Session = Depends(get_db), limit: int = 50):
 @app.get("/api/admin/users")
 def get_all_users(db: Session = Depends(get_db)):
     users = db.query(User).all()
-    # Exclude hashed_password from the payload for security
-    return [
-        {
-            "id": u.id, 
-            "username": u.username, 
-            "money": u.money, 
-            "reputation": u.reputation, 
+    result = []
+    for u in users:
+        raw_role = getattr(u, "role", None)
+        if not raw_role or raw_role in ("commander", "instructor"):
+            normalized_role = "admin" if u.username == "admin" else "user"
+        else:
+            normalized_role = raw_role.lower()
+        result.append({
+            "id": u.id,
+            "username": u.username,
+            "role": normalized_role,
             "status": "Active"
-        } for u in users
-    ]
+        })
+    return result
 
 @app.post("/api/admin/users")
-def provision_commander(data: AdminUserCreate, db: Session = Depends(get_db)):
+def provision_user(data: AdminUserCreate, db: Session = Depends(get_db)):
     if db.query(User).filter(User.username == data.username).first():
-        raise HTTPException(status_code=400, detail="Commander ID already exists")
-        
+        raise HTTPException(status_code=400, detail="Username already exists")
+
+    valid_role = data.role.lower() if data.role and data.role.lower() in ("user", "admin") else "user"
     new_user = User(
-        username=data.username, 
+        username=data.username,
         hashed_password=get_password_hash(data.password),
-        money=data.money,
-        reputation=data.reputation
+        role=valid_role
     )
     db.add(new_user)
+    db.add(models.SystemLog(event_type="AUTH", description=f"New {valid_role} provisioned: {data.username}"))
     db.commit()
-    return {"message": "New Commander Provisioned"}
+    return {"message": "New User Provisioned"}
 
 @app.put("/api/admin/users/{user_id}")
-def update_commander(user_id: int, data: AdminUserUpdate, db: Session = Depends(get_db)):
+def update_user(user_id: int, data: AdminUserUpdate, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
-        raise HTTPException(status_code=404, detail="Commander not found")
-        
-    user.money = data.money
-    user.reputation = data.reputation
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if data.role and data.role.lower() in ("user", "admin"):
+        user.role = data.role.lower()
+    db.add(models.SystemLog(event_type="AUTH", description=f"Role updated to {user.role} for user: {user.username}"))
     db.commit()
-    return {"message": "Commander Data Updated"}
+    return {"message": "User Role Updated"}
 
 @app.delete("/api/admin/users/{user_id}")
-def purge_commander(user_id: int, db: Session = Depends(get_db)):
+def purge_user(user_id: int, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
-        raise HTTPException(status_code=404, detail="Commander not found")
-        
-    # Cascade: Obliterate all their active and past shipments first
+        raise HTTPException(status_code=404, detail="User not found")
+
+    # Cascade: Remove all associated shipments first
     db.query(Shipment).filter(Shipment.user_id == user.id).delete()
-    
-    # Erase the user
+
+    deleted_name = user.username
     db.delete(user)
+    db.add(models.SystemLog(event_type="AUTH", description=f"User deleted: {deleted_name}"))
     db.commit()
-    return {"message": "Commander Purged"}
-    
+    return {"message": "User Deleted"}
+
+# Practice simulations run client-side as an open virtual training sandbox.

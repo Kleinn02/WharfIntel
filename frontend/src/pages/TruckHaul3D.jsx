@@ -1,6 +1,7 @@
 // TruckHaul3D.jsx
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import ManualTruckSim from './ManualTruckSim';
 
 const CAMERA_MODES = [
   { id: 1, key: '1', label: 'CHASE' },
@@ -36,10 +37,13 @@ const TruckHaul3D = ({
   const simSpeedRef = useRef(1);
   const fastForwardRef = useRef(false);
 
-  // 3D Gate Arrival Sequence State (3.5s automated cutscene)
+  // 3D Gate Arrival Sequence State (Smooth 5.0s Entry Cutscene into Export Processing Zone)
   const [isGateSequence, setIsGateSequence] = useState(false);
   const isGateSequenceRef = useRef(false);
   const gateElapsedRef = useRef(0);
+
+  const [showManualTraining, setShowManualTraining] = useState(false);
+  const showManualTrainingRef = useRef(false);
 
   const teuCount = Math.max(
     1,
@@ -48,9 +52,11 @@ const TruckHaul3D = ({
   const catLower = String(category || '').toLowerCase();
   const isElectronics = catLower.includes('electronic');
   const isRawMaterials = catLower.includes('raw');
+  const isHazardous = catLower.includes('fuel') || catLower.includes('hazardous') || catLower.includes('chemical');
   const isPerishable =
     !isElectronics &&
     !isRawMaterials &&
+    !isHazardous &&
     (catLower.includes('perishable') ||
       originHub.toLowerCase().includes('cold') ||
       cargo.toLowerCase().includes('banana') ||
@@ -206,8 +212,19 @@ const TruckHaul3D = ({
       0.1,
       2000
     );
-    camera.position.set(18, 14, 52);
-    const camLookTarget = new THREE.Vector3(10, 3.2, 20);
+    
+    const keyPrefixInit = `wharf_truck_${shipId}`;
+    const startX = Number(localStorage.getItem(`${keyPrefixInit}_x`)) || 10;
+    const startZ = Number(localStorage.getItem(`${keyPrefixInit}_z`)) || 10;
+    const startHdg = Number(localStorage.getItem(`${keyPrefixInit}_cab_hdg`)) || 0;
+    
+    // Spawn camera immediately behind the truck's actual starting position
+    const initCamX = startX + Math.sin(startHdg) * 28;
+    const initCamZ = startZ + Math.cos(startHdg) * 28;
+    camera.position.set(initCamX, 13.5, initCamZ);
+    
+    const camLookTarget = new THREE.Vector3(startX, 3.5, startZ);
+    camera.lookAt(camLookTarget);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(container.clientWidth, container.clientHeight);
@@ -1210,7 +1227,7 @@ const TruckHaul3D = ({
         );
         if (autoState.speedKmh < 0.25 && desiredSpeed === 0) autoState.speedKmh = 0;
 
-        // Phase 3 (2.6s – 3.8s): Overhead OCR Strobe & Biometric Verification
+        // Phase 3 (2.6s – 3.8s): Overhead OCR Strobe & Biometric Gate Entry Verification
         if (gTime >= 2.6 && gTime <= 3.8) {
           const strobePulse = Math.sin(gTime * 22) > 0.1;
           ocrStrobeLight.intensity = strobePulse ? 5.0 : 0;
@@ -1225,13 +1242,13 @@ const TruckHaul3D = ({
           barrierPivot.rotation.z = easeOpen * (Math.PI / 2);
         }
 
-        // Phase 5 (5.0s): Seamless Handover to PortFlow
-        if (gTime >= 5.0) {
+        // Phase 5 (5.0s): Seamless Handover into Export Processing Zone & PortFlow
+        if (gTime >= 5.0 && !showManualTrainingRef.current) {
           isGateSequenceRef.current = false;
           if (onComplete) {
             onComplete({
               success: true,
-              finalHealth: 100,
+              finalHealth: Math.round(initialHealth),
               stage: 'PORT_GATE_ARRIVED'
             });
           }
@@ -1535,7 +1552,7 @@ const TruckHaul3D = ({
             ? 'ALIGNING CHASSIS • BRAKING FOR WEIGHBRIDGE STOP-LINE'
             : gateElapsedRef.current < 3.8
             ? 'DICT TERMINAL GATE 02 • WEIGHBRIDGE & OCR SCAN IN PROGRESS...'
-            : 'OCR RFID VERIFIED • BARRIER CLEARED • ACCESS GRANTED'
+            : 'OCR RFID VERIFIED • BARRIER CLEARED • ENTERING EXPORT ZONE'
           : `${zoneInfo.title} • ${navBanner}`;
 
         setHud({
@@ -1568,7 +1585,9 @@ const TruckHaul3D = ({
         });
       }
 
-      renderer.render(scene, camera);
+      if (!showManualTrainingRef.current) {
+        renderer.render(scene, camera);
+      }
     };
 
     animate();
@@ -1605,8 +1624,10 @@ const TruckHaul3D = ({
     >
       <div ref={mountRef} style={{ width: '100vw', height: '100vh' }} />
 
-      {/* COMPACT TOP CENTER HUD: NON-COLLIDING TELEMETRICS */}
-      <div
+      {!showManualTraining && (
+        <>
+          {/* COMPACT TOP CENTER HUD: NON-COLLIDING TELEMETRICS */}
+          <div
         style={{
           position: 'absolute',
           top: 18,
@@ -1730,7 +1751,7 @@ const TruckHaul3D = ({
           </strong>
         </div>
 
-        {/* Cold Chain Monitor Box */}
+        {/* Cargo-Adaptive Environment Monitor Box */}
         <div
           style={{
             background: 'rgba(56, 189, 248, 0.06)',
@@ -1756,7 +1777,13 @@ const TruckHaul3D = ({
                 letterSpacing: 0.5
               }}
             >
-              ❄️ COLD CHAIN MONITOR
+              {isPerishable
+                ? '❄️ COLD CHAIN MONITOR'
+                : isHazardous
+                ? '⛽ HAZMAT TANK TELEMETRY'
+                : isElectronics
+                ? '⚡ SECURE CLIMATE VAULT'
+                : '📦 DRY FREIGHT ENVIRONMENT'}
             </span>
             <span
               style={{
@@ -1766,7 +1793,13 @@ const TruckHaul3D = ({
                 fontWeight: 'bold'
               }}
             >
-              [OPTIMAL]
+              {isPerishable
+                ? '[OPTIMAL -4.2°C]'
+                : isHazardous
+                ? '[SEALED VAPOR TRIM]'
+                : isElectronics
+                ? '[STATIC FREE / DRY]'
+                : '[STANDARD BULK TRIM]'}
             </span>
           </div>
           <div
@@ -1778,13 +1811,29 @@ const TruckHaul3D = ({
             }}
           >
             <div>
-              <div style={{ fontSize: 9, color: '#64748b' }}>INTERNAL REEFER TEMP</div>
+              <div style={{ fontSize: 9, color: '#64748b' }}>
+                {isPerishable
+                  ? 'INTERNAL REEFER TEMP'
+                  : isHazardous
+                  ? 'TANK MANIFOLD TEMP'
+                  : isElectronics
+                  ? 'CONTAINER CLIMATE'
+                  : 'CARGO AMBIENT TEMP'}
+              </div>
               <div style={{ fontSize: 16, fontWeight: 'bold', color: '#38bdf8' }}>
                 {hud.reeferTemp > 0 ? `+${hud.reeferTemp}` : hud.reeferTemp}°C
               </div>
             </div>
             <div style={{ textAlign: 'right' }}>
-              <div style={{ fontSize: 9, color: '#64748b' }}>COMPRESSOR CYCLING</div>
+              <div style={{ fontSize: 9, color: '#64748b' }}>
+                {isPerishable
+                  ? 'COMPRESSOR CYCLING'
+                  : isHazardous
+                  ? 'PRESSURE VENTILATION'
+                  : isElectronics
+                  ? 'DESICCANT SEAL'
+                  : 'HOLD VENTILATION'}
+              </div>
               <div style={{ fontSize: 11, fontWeight: 'bold', color: '#e2e8f0' }}>
                 {hud.compressorStatus}
               </div>
@@ -1944,7 +1993,7 @@ const TruckHaul3D = ({
           }}
         >
           {isGateSequence
-            ? 'PROCESSING GATE-IN VERIFICATION...'
+            ? 'ENTERING EXPORT PROCESSING ZONE...'
             : '[ARRIVE AT PORT GATE ➔ OPEN PORTFLOW]'}
         </button>
       </div>
@@ -1972,7 +2021,7 @@ const TruckHaul3D = ({
                 if (onComplete) {
                   onComplete({
                     success: true,
-                    finalHealth: 100,
+                    finalHealth: Math.round(initialHealth),
                     stage: 'PORT_GATE_ARRIVED'
                   });
                 }
@@ -2037,6 +2086,50 @@ const TruckHaul3D = ({
             }}
           >
             [✕ RETURN TO COMMAND MAP]
+          </button>
+        </div>
+
+        {/* MANUAL TRAINING OVERRIDE CARD */}
+        <div
+          style={{
+            width: 220,
+            background: 'rgba(11, 17, 32, 0.9)',
+            backdropFilter: 'blur(14px)',
+            border: '1px solid #f59e0b',
+            borderRadius: 12,
+            padding: 10,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            boxShadow: '0 4px 16px rgba(245, 158, 11, 0.2)'
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: 10, color: '#94a3b8', fontWeight: 700, fontFamily: "'Space Mono', monospace" }}>KINEMATICS:</span>
+            <span style={{ fontSize: 11, color: '#38bdf8', fontWeight: 700, fontFamily: "'Space Mono', monospace" }}>AUTOPILOT</span>
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowManualTraining(true);
+              showManualTrainingRef.current = true;
+            }}
+            style={{
+              width: '100%',
+              background: 'rgba(245, 158, 11, 0.15)',
+              color: '#f59e0b',
+              border: '1px solid #f59e0b',
+              borderRadius: 8,
+              padding: '8px',
+              fontFamily: "'Space Mono', monospace",
+              fontSize: 10,
+              fontWeight: 'bold',
+              cursor: 'pointer',
+              transition: 'all 0.2s'
+            }}
+          >
+            🎮 MANUAL DRIVER TRAINING
           </button>
         </div>
 
@@ -2279,6 +2372,29 @@ const TruckHaul3D = ({
           </div>
         </div>
       </div>
+      </>
+      )}
+
+      {/* MANUAL DRIVER SANDBOX OVERLAY */}
+      {showManualTraining && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 10050 }}>
+          <ManualTruckSim
+            weatherState={liveWeather}
+            cargo={cargo}
+            weightKg={weightKg}
+            originHub={originHub}
+            initialHealth={hud.health}
+            onExit={() => {
+              setShowManualTraining(false);
+              showManualTrainingRef.current = false;
+            }}
+            onComplete={() => {
+              setShowManualTraining(false);
+              showManualTrainingRef.current = false;
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 };

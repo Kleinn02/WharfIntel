@@ -1,0 +1,517 @@
+/* ==========================================================================
+   VESSEL TELEMETRY MODAL (100% VANILLA CSS CONSUMING DASHBOARD.CSS VARS)
+   ========================================================================== */
+
+.vtm-overlay {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  background: rgba(10, 12, 16, 0.72);
+  backdrop-filter: blur(10px);
+  z-index: 9500;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 20px;
+  box-sizing: border-box;
+  animation: vtmFadeIn 0.2s ease-out;
+}
+
+@keyframes vtmFadeIn {
+  from { opacity: 0; transform: scale(0.98); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.vtm-modal {
+  width: 100%;
+  max-width: 720px;
+  max-height: 90vh;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-heavy);
+  border-radius: 16px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* --- HEADER --- */
+.vtm-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: 20px 24px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-card);
+}
+
+.vtm-title-group {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.vtm-vessel-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-panel);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.vtm-name-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.vtm-name-row h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
+  color: var(--text-primary);
+}
+
+.vtm-type-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+.vtm-sim-tag {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(130, 160, 255, 0.12);
+  color: var(--accent-color);
+  border: 1px solid var(--border-color);
+}
+
+.vtm-identifiers {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  flex-wrap: wrap;
+}
+
+.vtm-identifiers strong {
+  color: var(--text-primary);
+}
+
+.vtm-divider {
+  color: var(--text-muted);
+}
+
+.vtm-nav-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #34d399;
+}
+
+.vtm-close-btn {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.vtm-close-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--accent-color);
+}
+
+/* --- BODY --- */
+.vtm-body {
+  padding: 20px 24px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.vtm-section-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  margin-top: 2px;
+}
+
+/* --- TELEMETRY GRID --- */
+.vtm-telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+
+.vtm-stat-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.vtm-stat-label {
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: 0.5px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.vtm-stat-value {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.vtm-stat-value small {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.vtm-stat-value.vtm-coords {
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+/* --- ROUTE BANNER --- */
+.vtm-route-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 12px 16px;
+}
+
+.vtm-port-node {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vtm-port-node.right {
+  text-align: right;
+}
+
+.vtm-port-label {
+  font-size: 9px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  letter-spacing: 0.6px;
+}
+
+.vtm-port-node strong {
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.vtm-route-arrow {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--accent-color);
+  letter-spacing: -1px;
+}
+
+/* --- VOYAGE TIMELINE --- */
+.vtm-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-left: 2px solid var(--border-heavy);
+  margin-left: 10px;
+  padding-left: 18px;
+}
+
+.vtm-timeline-item {
+  position: relative;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+
+.vtm-timeline-marker {
+  position: absolute;
+  left: -24px;
+  top: 14px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  border: 2px solid var(--bg-panel);
+}
+
+.vtm-timeline-item.completed .vtm-timeline-marker {
+  background: #34d399;
+}
+
+.vtm-timeline-item.active .vtm-timeline-marker {
+  background: #38bdf8;
+  box-shadow: 0 0 8px #38bdf8;
+}
+
+.vtm-timeline-item.warning .vtm-timeline-marker {
+  background: #f59e0b;
+}
+
+.vtm-timeline-item.alert .vtm-timeline-marker {
+  background: #ef4444;
+  box-shadow: 0 0 8px #ef4444;
+}
+
+.vtm-timeline-item.final {
+  border-color: var(--accent-color);
+  background: rgba(130, 160, 255, 0.06);
+}
+
+.vtm-timeline-item.final .vtm-timeline-marker {
+  background: var(--accent-color);
+  box-shadow: 0 0 10px var(--accent-color);
+}
+
+.vtm-tl-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.vtm-tl-header strong {
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.vtm-timeline-content p {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.vtm-tl-time {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.vtm-tl-time.etb-highlight {
+  color: var(--accent-color);
+  font-weight: 700;
+}
+
+.vtm-tl-highlight {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: #38bdf8;
+}
+
+.vtm-tl-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 4px;
+}
+
+.vtm-tl-badge.amber {
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.vtm-tl-badge.red {
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.15);
+}
+
+.vtm-text-amber {
+  color: #f59e0b;
+}
+
+/* --- CARGO & COMPLIANCE CARD --- */
+.vtm-cargo-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 14px 16px;
+  gap: 12px;
+}
+
+.vtm-cargo-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.vtm-cargo-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  background: var(--bg-hover);
+  color: var(--accent-color);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vtm-cargo-label {
+  font-size: 9px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  display: block;
+  margin-bottom: 3px;
+}
+
+.vtm-cargo-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.vtm-cargo-main strong {
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.vtm-cargo-qty {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent-color);
+  background: rgba(130, 160, 255, 0.12);
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+
+.vtm-vgm-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 6px 12px;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+
+.vtm-vgm-badge.verified {
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
+.vtm-vgm-badge.unverified {
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+
+/* --- LOADING --- */
+.vtm-loading {
+  padding: 60px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.vtm-spinner {
+  width: 28px;
+  height: 28px;
+  border: 3px solid var(--border-color);
+  border-top-color: var(--accent-color);
+  border-radius: 50%;
+  animation: vtmSpin 0.8s linear infinite;
+}
+
+@keyframes vtmSpin {
+  to { transform: rotate(360deg); }
+}
+
+/* --- FOOTER --- */
+.vtm-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 24px;
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-card);
+}
+
+.vtm-footer-note {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.vtm-btn-dismiss {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  padding: 8px 16px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.vtm-btn-dismiss:hover {
+  border-color: var(--accent-color);
+  background: var(--bg-hover);
+}
+
+@media (max-width: 680px) {
+  .vtm-telemetry-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
